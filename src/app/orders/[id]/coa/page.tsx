@@ -161,13 +161,11 @@ export default function COAPage() {
 
                     setOrder(orderData);
 
-                    // Auto-select company based on 'from_our_company' if possible
-                    if (orderData.from_our_company) {
-                        const from = orderData.from_our_company.toLowerCase();
-                        if (from.includes('printer')) setSelectedCompany('Printers');
-                        else if (from.includes('pack')) setSelectedCompany('Packaging');
-                        else setSelectedCompany('Enterprise');
-                    }
+                    // Auto-select company based on 'from_our_company' or invoice prefix
+                    const companySource = (orderData.from_our_company || orderData.invoice_no || '').toLowerCase();
+                    if (companySource.includes('printer') || companySource.startsWith('s-')) setSelectedCompany('Printers');
+                    else if (companySource.includes('pack') || companySource.startsWith('u-')) setSelectedCompany('Packaging');
+                    else setSelectedCompany('Enterprise');
                 }
             } catch (err: any) {
                 console.error('Fetch error:', err);

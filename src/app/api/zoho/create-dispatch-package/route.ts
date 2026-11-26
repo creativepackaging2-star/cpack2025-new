@@ -4,10 +4,17 @@ import { PDFDocument } from 'pdf-lib';
 import fs from 'fs';
 import path from 'path';
 import { normalizeCompany, parseOrderPoInfo, CompanyName } from '@/utils/orderUtils';
-import { appendCoaPageToMergedDoc, getCompanyBranding, calculateBatchNo } from '@/utils/generateCoaPdf';
+import {
+    appendCoasToMergedDoc,
+    calculateBatchNo,
+    getCompanyBranding,
+    getRequestOrigin,
+    ORDER_COA_SELECT_QUERY,
+} from '@/utils/generateCoaPdf';
 import { resolveZohoAddress } from '@/utils/zohoAddressHelper';
 
 export const dynamic = 'force-dynamic';
+export const maxDuration = 60;
 
 function formatDateForZoho(dateStr: string): string {
     if (!dateStr) {
@@ -55,29 +62,10 @@ export async function POST(req: NextRequest) {
             return NextResponse.json({ error: 'No orders selected.' }, { status: 400 });
         }
 
-        // 1. Fetch full order details
+        // 1. Fetch full order details including linked product master fields for COAs
         const { data: orders, error: ordErr } = await supabase
             .from('orders')
-            .select(`
-                *,
-                products (
-                    id,
-                    product_name,
-                    artwork_code,
-                    dimension,
-                    folding,
-                    folding_dim,
-                    ink,
-                    plate_no,
-                    coating,
-                    special_effects,
-                    specs,
-                    gsm!fk_gsm (name),
-                    paper_types!fk_paper_type (name),
-                    constructions!fk_construction (name),
-                    specifications!fk_specification (name)
-                )
-            `)
+            .select(ORDER_COA_SELECT_QUERY)
             .in('id', orderIds);
 
         if (ordErr || !orders || orders.length === 0) {
@@ -311,22 +299,23 @@ export async function POST(req: NextRequest) {
             }
         }
 
-        // Add official client COAs for physical products matching COATemplate.tsx
+        // Add exact client COAs from live /orders/[id]/coa route (or identical Chromium HTML fallback)
         const brand = getCompanyBranding(finalInvoiceNumber);
-
         for (const ord of orders) {
             ord.invoice_no = finalInvoiceNumber;
-            try {
-                await appendCoaPageToMergedDoc(mergedDoc, ord, brand);
-            } catch (coaErr) {
-                console.error(`Error appending in-memory COA for order ${ord.id}:`, coaErr);
-            }
         }
+        await appendCoasToMergedDoc(mergedDoc, orders, {
+            companyOrConfig: brand,
+            baseUrl: getRequestOrigin(req),
+            cookieHeader: req.headers.get('cookie') || undefined,
+            supabaseClient: supabase,
+        });
 
         // Save unified PDF completely in memory
         const finalPdfBytes = await mergedDoc.save();
         const finalPdfBase64 = `data:application/pdf;base64,${Buffer.from(finalPdfBytes).toString('base64')}`;
         const publicFileName = `Dispatch_Documents_${finalInvoiceNumber.trim()}.pdf`;
+        const apiDownloadUrl = `/api/invoices/download?invoiceNumber=${encodeURIComponent(finalInvoiceNumber.trim())}`;
 
         // Safe file writing (optional local cache, ignored if filesystem is read-only)
         try {
@@ -336,7 +325,7 @@ export async function POST(req: NextRequest) {
             }
             const publicFilePath = path.join(publicDownloadsDir, publicFileName);
             fs.writeFileSync(publicFilePath, Buffer.from(finalPdfBytes));
-        } catch (writeErr) {
+        } catch {
             console.warn('public/downloads is read-only in this environment, serving PDF via base64 data URI.');
         }
 
@@ -352,7 +341,7 @@ export async function POST(req: NextRequest) {
             invoiceNumber: finalInvoiceNumber,
             invoiceId: zohoInvoiceId,
             invoiceUrl: invoiceViewUrl,
-            downloadUrl: `/downloads/${publicFileName}`,
+            downloadUrl: apiDownloadUrl,
             pdfBase64: finalPdfBase64,
             invoice: {
                 invoice_number: finalInvoiceNumber,
@@ -361,12 +350,13 @@ export async function POST(req: NextRequest) {
                 delivery_address: orders[0]?.delivery_address || '',
                 company: isPackaging ? 'Creative Packaging' : 'Creative Printers',
                 orders: orders.map((o: any) => ({
+                    id: o.id,
                     product_name: o.product_name,
                     qty_delivered: o.qty_delivered || o.quantity,
                     packing_detail: o.packing_detail,
                 })),
                 pdf_available: true,
-                pdf_url: `/downloads/${publicFileName}`,
+                pdf_url: apiDownloadUrl,
                 po_number: poNumber,
                 total_boxes: noOfBoxes,
             },

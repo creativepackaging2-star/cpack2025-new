@@ -24,6 +24,10 @@ export default function LayoutClient({ children }: { children: React.ReactNode }
         }
     }, [user, loading, isLoginPage, isCoaPage, isDeliveryLabelsPage, router]);
 
+    if (isLoginPage || isCoaPage || isDeliveryLabelsPage) {
+        return <>{children}</>;
+    }
+
     if (loading) {
         return (
             <div className="min-h-screen bg-slate-950 flex flex-col items-center justify-center p-6">
@@ -39,10 +43,6 @@ export default function LayoutClient({ children }: { children: React.ReactNode }
                 </div>
             </div>
         );
-    }
-
-    if (isLoginPage || isCoaPage || isDeliveryLabelsPage) {
-        return <>{children}</>;
     }
 
     if (!user) {

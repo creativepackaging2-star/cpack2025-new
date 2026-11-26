@@ -2,6 +2,10 @@ import { NextRequest, NextResponse } from 'next/server';
 import nodemailer from 'nodemailer';
 import fs from 'fs';
 import path from 'path';
+import { getRequestOrigin } from '@/utils/generateCoaPdf';
+import { compileDispatchPackageForInvoice } from '@/utils/dispatchPackageBuilder';
+
+export const maxDuration = 60;
 
 export async function POST(req: NextRequest) {
     try {
@@ -51,6 +55,18 @@ export async function POST(req: NextRequest) {
             pdfBuffer = fs.readFileSync(altPublicPath);
         } else if (fs.existsSync(windowsUserPath)) {
             pdfBuffer = fs.readFileSync(windowsUserPath);
+        } else if (sanitizedInvNo) {
+            try {
+                const compiled = await compileDispatchPackageForInvoice(sanitizedInvNo, {
+                    baseUrl: getRequestOrigin(req),
+                    cookieHeader: req.headers.get('cookie') || undefined,
+                });
+                if (compiled) {
+                    pdfBuffer = compiled.buffer;
+                }
+            } catch (compileErr) {
+                console.warn('Could not compile invoice attachment on the fly:', compileErr);
+            }
         }
 
         // 2. Build HTML products table

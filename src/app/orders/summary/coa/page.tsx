@@ -148,11 +148,11 @@ function COASummaryContent() {
 
                 setOrders(ordersData || []);
 
-                // Auto-select company based on first order's 'from_our_company' if possible
-                if (ordersData && ordersData.length > 0 && ordersData[0].from_our_company) {
-                    const from = ordersData[0].from_our_company.toLowerCase();
-                    if (from.includes('printer')) setSelectedCompany('Printers');
-                    else if (from.includes('pack')) setSelectedCompany('Packaging');
+                // Auto-select company based on first order's 'from_our_company' or invoice prefix
+                if (ordersData && ordersData.length > 0) {
+                    const companySource = (ordersData[0].from_our_company || ordersData[0].invoice_no || '').toLowerCase();
+                    if (companySource.includes('printer') || companySource.startsWith('s-')) setSelectedCompany('Printers');
+                    else if (companySource.includes('pack') || companySource.startsWith('u-')) setSelectedCompany('Packaging');
                     else setSelectedCompany('Enterprise');
                 }
 
