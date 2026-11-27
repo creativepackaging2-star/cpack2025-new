@@ -19,6 +19,7 @@ const navigation = [
     { name: 'Quotations', href: '/quotations', icon: FileText, iconColor: '#DA3D27' },
     { name: 'Inventory', href: '/inventory', icon: ClipboardList, iconColor: '#718A9E' },
     { name: 'To-Do', href: '/todos', icon: CheckSquare, iconColor: '#14804A' },
+    { name: 'Settings', href: '/settings', icon: Settings, iconColor: '#3B556E' },
 ];
 
 const NavItem = memo(({ item, isActive, isCollapsed, badge }: any) => (
@@ -152,17 +153,21 @@ export function Sidebar({ isCollapsed, setIsCollapsed }: SidebarProps) {
                 isCollapsed ? "opacity-0 pointer-events-none" : "opacity-100"
             )}>
                 <div className="flex flex-col gap-1.5">
-                    <div className="flex items-center gap-2.5 rounded-xl bg-[#F4F6F9] p-2.5 border border-[#E2E8F0]">
+                    <Link
+                        href="/settings"
+                        className="flex items-center gap-2.5 rounded-xl bg-[#F4F6F9] hover:bg-[#E6F2F7] p-2.5 border border-[#E2E8F0] hover:border-[#036989]/30 transition-all group"
+                        title="Open Profile & Email Settings"
+                    >
                         <div className="h-8 w-8 rounded-lg bg-gradient-to-br from-[#11395D] via-[#036989] to-[#FD9B6C] flex items-center justify-center shadow-xs shrink-0">
                             <User className="h-4 w-4 text-white" />
                         </div>
-                        <div className="overflow-hidden">
+                        <div className="overflow-hidden flex-1">
                             <p className="text-[11px] font-bold text-[#11253E] truncate uppercase tracking-tight">
                                 {user?.email?.split('@')[0] || 'Admin'}
                             </p>
-                            <p className="text-[8px] text-[#718A9E] font-semibold truncate uppercase tracking-widest"> Authorized </p>
+                            <p className="text-[8px] text-[#718A9E] group-hover:text-[#036989] font-semibold truncate uppercase tracking-widest"> Profile & Settings </p>
                         </div>
-                    </div>
+                    </Link>
                     <button
                         onClick={() => signOut()}
                         className="flex items-center gap-2.5 w-full p-2 rounded-xl text-[#3B556E] hover:bg-[#FCEAE6] hover:text-[#8D2F18] transition-all border border-transparent hover:border-[#8D2F18]/20"
@@ -175,9 +180,13 @@ export function Sidebar({ isCollapsed, setIsCollapsed }: SidebarProps) {
 
             {isCollapsed && (
                 <div className="absolute bottom-6 left-0 right-0 flex justify-center">
-                    <div className="h-9 w-9 rounded-xl bg-[#E6F2F7] flex items-center justify-center border border-[#036989]/20">
-                        <span className="text-xs font-black text-[#024B62]">CP</span>
-                    </div>
+                    <Link
+                        href="/settings"
+                        title="Profile & Settings"
+                        className="h-9 w-9 rounded-xl bg-[#E6F2F7] hover:bg-[#036989] text-[#024B62] hover:text-white flex items-center justify-center border border-[#036989]/20 transition-colors"
+                    >
+                        <Settings className="h-4 w-4" />
+                    </Link>
                 </div>
             )}
         </div>

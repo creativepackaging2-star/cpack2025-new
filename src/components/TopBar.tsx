@@ -3,7 +3,7 @@
 import { useState, memo, useCallback, useTransition } from 'react';
 import Link from 'next/link';
 import { usePathname } from 'next/navigation';
-import { LayoutDashboard, Package, ShoppingCart, ClipboardList, User, LogOut, FileText, ShoppingBag, Menu, X, Tally2, CheckSquare } from 'lucide-react';
+import { LayoutDashboard, Package, ShoppingCart, ClipboardList, User, LogOut, FileText, ShoppingBag, Menu, X, Tally2, CheckSquare, Settings } from 'lucide-react';
 import { twMerge } from 'tailwind-merge';
 import { useAuth } from './AuthProvider';
 import { useLayout } from './LayoutContext';
@@ -102,7 +102,11 @@ export function TopBar() {
                             <Tally2 className="h-4.5 w-4.5 rotate-90 md:rotate-0" />
                         </button>
 
-                        <div className="hidden sm:flex items-center gap-2.5 px-3 py-1.5 rounded-full bg-[#F4F6F9] border border-[#E2E8F0]">
+                        <Link
+                            href="/settings"
+                            title="Profile & Settings (Update Passwords)"
+                            className="hidden sm:flex items-center gap-2.5 px-3 py-1.5 rounded-full bg-[#F4F6F9] hover:bg-[#E6F2F7] border border-[#E2E8F0] hover:border-[#036989]/30 transition-all"
+                        >
                             <div className="h-7 w-7 rounded-full bg-gradient-to-br from-[#11395D] via-[#036989] to-[#FD9B6C] flex items-center justify-center shadow-xs">
                                 <User className="h-3.5 w-3.5 text-white" />
                             </div>
@@ -110,9 +114,17 @@ export function TopBar() {
                                 <span className="text-[11px] font-bold text-[#11253E] uppercase leading-none">
                                     {user?.email?.split('@')[0] || 'Admin'}
                                 </span>
-                                <span className="text-[8px] text-[#718A9E] uppercase tracking-widest mt-0.5 font-semibold">Authorized</span>
+                                <span className="text-[8px] text-[#718A9E] uppercase tracking-widest mt-0.5 font-semibold">Profile & Settings</span>
                             </div>
-                        </div>
+                        </Link>
+
+                        <Link
+                            href="/settings"
+                            className="hidden md:flex p-2 rounded-xl text-[#3B556E] hover:bg-[#E6F2F7] hover:text-[#036989] transition-all border border-[#E2E8F0]"
+                            title="Profile & Settings"
+                        >
+                            <Settings className="h-4.5 w-4.5" />
+                        </Link>
 
                         <button
                             onClick={() => signOut()}
@@ -175,7 +187,11 @@ export function TopBar() {
                 </nav>
 
                 <div className="absolute bottom-6 left-0 right-0 px-4">
-                    <div className="flex items-center gap-3 rounded-2xl bg-[#F4F6F9] p-3 border border-[#E2E8F0] mb-3">
+                    <Link
+                        href="/settings"
+                        onClick={closeMenu}
+                        className="flex items-center gap-3 rounded-2xl bg-[#F4F6F9] hover:bg-[#E6F2F7] p-3 border border-[#E2E8F0] mb-3 transition-colors"
+                    >
                         <div className="h-9 w-9 rounded-full bg-gradient-to-br from-[#11395D] via-[#036989] to-[#FD9B6C] flex items-center justify-center shadow-xs">
                             <User className="h-4.5 w-4.5 text-white" />
                         </div>
@@ -183,9 +199,9 @@ export function TopBar() {
                             <p className="text-xs font-bold text-[#11253E] uppercase tracking-tight">
                                 {user?.email?.split('@')[0] || 'Admin'}
                             </p>
-                            <p className="text-[8px] text-[#718A9E] uppercase tracking-widest mt-0.5 font-semibold">Authorized</p>
+                            <p className="text-[8px] text-[#718A9E] uppercase tracking-widest mt-0.5 font-semibold">Profile & Settings</p>
                         </div>
-                    </div>
+                    </Link>
                     <button
                         onClick={() => signOut()}
                         className="flex items-center gap-3 w-full p-2.5 rounded-xl text-[#3B556E] hover:bg-[#FCEAE6] hover:text-[#8D2F18] transition-all border border-transparent hover:border-[#8D2F18]/20"

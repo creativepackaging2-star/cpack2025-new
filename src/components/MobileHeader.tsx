@@ -1,7 +1,7 @@
 'use client';
 
 import React, { useState } from 'react';
-import { Menu, X, LayoutDashboard, Package, ShoppingCart, ShoppingBag, FileText, ClipboardList, CheckSquare } from 'lucide-react';
+import { Menu, X, LayoutDashboard, Package, ShoppingCart, ShoppingBag, FileText, ClipboardList, CheckSquare, Settings, User, LogOut } from 'lucide-react';
 import Link from 'next/link';
 import { usePathname } from 'next/navigation';
 import { twMerge } from 'tailwind-merge';
@@ -17,6 +17,7 @@ const navigation = [
     { name: 'Quotations', href: '/quotations', icon: ClipboardList, iconColor: '#DA3D27' },
     { name: 'Inventory', href: '/inventory', icon: ClipboardList, iconColor: '#718A9E' },
     { name: 'To-Do', href: '/todos', icon: CheckSquare, iconColor: '#14804A' },
+    { name: 'Settings', href: '/settings', icon: Settings, iconColor: '#3B556E' },
 ];
 
 export function MobileHeader() {
@@ -96,6 +97,31 @@ export function MobileHeader() {
                         );
                     })}
                 </nav>
+
+                <div className="absolute bottom-6 left-0 right-0 px-4 space-y-2">
+                    <Link
+                        href="/settings"
+                        onClick={closeMenu}
+                        className="flex items-center gap-3 rounded-2xl bg-[#F4F6F9] hover:bg-[#E6F2F7] p-3 border border-[#E2E8F0] transition-colors"
+                    >
+                        <div className="h-9 w-9 rounded-full bg-gradient-to-br from-[#11395D] via-[#036989] to-[#FD9B6C] flex items-center justify-center shadow-xs">
+                            <User className="h-4.5 w-4.5 text-white" />
+                        </div>
+                        <div>
+                            <p className="text-xs font-bold text-[#11253E] uppercase tracking-tight">
+                                {user?.email?.split('@')[0] || 'Admin'}
+                            </p>
+                            <p className="text-[8px] text-[#718A9E] uppercase tracking-widest mt-0.5 font-semibold">Profile & Settings</p>
+                        </div>
+                    </Link>
+                    <button
+                        onClick={() => { closeMenu(); signOut(); }}
+                        className="flex items-center gap-3 w-full p-2.5 rounded-xl text-[#3B556E] hover:bg-[#FCEAE6] hover:text-[#8D2F18] transition-all border border-transparent hover:border-[#8D2F18]/20"
+                    >
+                        <LogOut className="h-4.5 w-4.5 text-[#8D2F18]" />
+                        <span className="text-[10px] font-bold uppercase tracking-wider">Sign Out</span>
+                    </button>
+                </div>
             </aside>
         </>
     );

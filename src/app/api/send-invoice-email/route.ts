@@ -1,9 +1,9 @@
 import { NextRequest, NextResponse } from 'next/server';
-import nodemailer from 'nodemailer';
 import fs from 'fs';
 import path from 'path';
 import { getRequestOrigin } from '@/utils/generateCoaPdf';
 import { compileDispatchPackageForInvoice } from '@/utils/dispatchPackageBuilder';
+import { createGmailTransporter } from '@/utils/emailConfig';
 
 export const maxDuration = 60;
 
@@ -28,16 +28,7 @@ export async function POST(req: NextRequest) {
             return NextResponse.json({ error: 'At least one recipient email address is required.' }, { status: 400 });
         }
 
-        const gmailUser = process.env.GMAIL_USER || 'creativepackaging2@gmail.com';
-        const gmailPass = process.env.GMAIL_APP_PASSWORD || 'gtyhprebnhdbjghm';
-
-        const transporter = nodemailer.createTransport({
-            service: 'gmail',
-            auth: {
-                user: gmailUser,
-                pass: gmailPass,
-            },
-        });
+        const { transporter, gmailUser } = await createGmailTransporter();
 
         // 1. Locate attachment PDF
         const sanitizedInvNo = (invoiceNo || '').trim();

@@ -1,6 +1,7 @@
 'use client';
 
 import { useState, useEffect } from 'react';
+import Link from 'next/link';
 import { Mail, Send, X, Check, Plus, Trash2, Loader2, Paperclip, CheckCircle2 } from 'lucide-react';
 import { PdfLogo } from './FileLogos';
 
@@ -198,9 +199,20 @@ Creative Packaging - Artwork Dept`
                 <div className="p-6 overflow-y-auto space-y-5 flex-1">
                     {/* Error Banner */}
                     {errorMessage && (
-                        <div className="p-3 bg-red-50 border border-red-200 rounded-xl text-red-700 text-xs font-semibold flex items-center gap-2">
-                            <X className="w-4 h-4 shrink-0" />
-                            <span>{errorMessage}</span>
+                        <div className="p-3 bg-red-50 border border-red-200 rounded-xl text-red-700 text-xs font-semibold space-y-2">
+                            <div className="flex items-center gap-2">
+                                <X className="w-4 h-4 shrink-0" />
+                                <span>{errorMessage}</span>
+                            </div>
+                            {(errorMessage.includes('535') || /invalid login|badcredentials|username and password/i.test(errorMessage)) && (
+                                <Link
+                                    href="/settings"
+                                    onClick={onClose}
+                                    className="inline-flex items-center gap-1 px-2.5 py-1 bg-red-700 hover:bg-red-800 text-white rounded-lg font-bold text-[11px] transition-colors"
+                                >
+                                    Update Gmail App Password in Settings →
+                                </Link>
+                            )}
                         </div>
                     )}
 

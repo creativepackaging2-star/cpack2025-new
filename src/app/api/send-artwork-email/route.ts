@@ -1,8 +1,8 @@
 import { NextRequest, NextResponse } from 'next/server';
-import nodemailer from 'nodemailer';
 import { PDFDocument, rgb, StandardFonts } from 'pdf-lib';
 import zlib from 'zlib';
 import { supabase } from '@/utils/supabase/client';
+import { createGmailTransporter } from '@/utils/emailConfig';
 
 function getIndianFormattedDate(date = new Date()): string {
     const parts = new Intl.DateTimeFormat('en-IN', {
@@ -152,13 +152,11 @@ export async function POST(req: NextRequest) {
             return NextResponse.json({ error: 'Artwork PDF file URL is required.' }, { status: 400 });
         }
 
-        const gmailUser = (process.env.GMAIL_USER || 'creativepackaging2@gmail.com').trim();
-        const rawPass = (process.env.GMAIL_APP_PASSWORD || 'gtyhprebnhdbjghm').trim();
-        const gmailPass = rawPass.replace(/\s+/g, '');
+        const { transporter, gmailUser, gmailPass } = await createGmailTransporter();
 
         if (!gmailUser || !gmailPass) {
             return NextResponse.json(
-                { error: 'Gmail credentials not configured on the server. Please check GMAIL_USER and GMAIL_APP_PASSWORD.' },
+                { error: 'Gmail credentials not configured on the server. Please update your App Password in Settings.' },
                 { status: 500 }
             );
         }
@@ -215,14 +213,7 @@ export async function POST(req: NextRequest) {
             }
         }
 
-        // 4. Configure Nodemailer with Gmail SMTP
-        const transporter = nodemailer.createTransport({
-            service: 'gmail',
-            auth: {
-                user: gmailUser,
-                pass: gmailPass,
-            },
-        });
+        // 4. Configured Nodemailer transporter loaded from active settings
 
         // 5. Format professional HTML email
         const htmlContent = `

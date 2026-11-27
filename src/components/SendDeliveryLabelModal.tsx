@@ -1,6 +1,7 @@
 'use client';
 
 import React, { useState } from 'react';
+import Link from 'next/link';
 import { X, Mail, Plus, Loader2, CheckCircle2, AlertCircle, FileText } from 'lucide-react';
 
 interface SendDeliveryLabelModalProps {
@@ -176,9 +177,20 @@ export default function SendDeliveryLabelModal({
                     <>
                         <div className="p-6 overflow-y-auto space-y-4 flex-1">
                             {errorMsg && (
-                                <div className="flex items-center gap-2.5 p-3 rounded-xl bg-rose-50 border border-rose-200 text-rose-800 text-sm font-semibold">
-                                    <AlertCircle className="w-5 h-5 text-rose-600 shrink-0" />
-                                    <span>{errorMsg}</span>
+                                <div className="p-3 rounded-xl bg-rose-50 border border-rose-200 text-rose-800 text-sm font-semibold space-y-2">
+                                    <div className="flex items-center gap-2.5">
+                                        <AlertCircle className="w-5 h-5 text-rose-600 shrink-0" />
+                                        <span>{errorMsg}</span>
+                                    </div>
+                                    {(errorMsg.includes('535') || /invalid login|badcredentials|username and password/i.test(errorMsg)) && (
+                                        <Link
+                                            href="/settings"
+                                            onClick={handleClose}
+                                            className="inline-flex items-center gap-1 px-2.5 py-1 bg-rose-700 hover:bg-rose-800 text-white rounded-lg font-bold text-xs transition-colors"
+                                        >
+                                            Update Gmail App Password in Settings →
+                                        </Link>
+                                    )}
                                 </div>
                             )}
 

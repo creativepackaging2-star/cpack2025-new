@@ -1,6 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server';
-import nodemailer from 'nodemailer';
 import { PDFDocument, rgb, StandardFonts } from 'pdf-lib';
+import { createGmailTransporter } from '@/utils/emailConfig';
 
 export const dynamic = 'force-dynamic';
 
@@ -228,10 +228,8 @@ export async function POST(req: NextRequest) {
         const safeName = (productName || 'Product').replace(/[^a-zA-Z0-9_-]/g, '_').replace(/_+/g, '_');
         const attachmentFilename = `${safeName}_DeliveryLabel.pdf`;
 
-        // 3. Configure Nodemailer with Gmail SMTP
-        const gmailUser = (process.env.GMAIL_USER || 'creativepackaging2@gmail.com').trim();
-        const rawPass = (process.env.GMAIL_APP_PASSWORD || 'gtyhprebnhdbjghm').trim();
-        const gmailPass = rawPass.replace(/\s+/g, '');
+        // 3. Configure Nodemailer with dynamic Gmail SMTP settings
+        const { transporter, gmailUser, gmailPass } = await createGmailTransporter();
 
         if (!gmailUser || !gmailPass) {
             return NextResponse.json(
@@ -239,14 +237,6 @@ export async function POST(req: NextRequest) {
                 { status: 500 }
             );
         }
-
-        const transporter = nodemailer.createTransport({
-            service: 'gmail',
-            auth: {
-                user: gmailUser,
-                pass: gmailPass,
-            },
-        });
 
         // 4. Clean message body (NO delivery address in email body as requested)
         const defaultText = `Dear Sir / madam,\n\nPlease find attached dispatch box label for ${productName || 'product'}.\n\nThanks,\nCreative Packaging`;

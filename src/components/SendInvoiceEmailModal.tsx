@@ -1,6 +1,7 @@
 'use client';
 
 import React, { useState, useEffect } from 'react';
+import Link from 'next/link';
 import { Mail, Send, X, Check, Plus, Trash2, Loader2, Paperclip, CheckCircle2, Package, FileText } from 'lucide-react';
 
 const DEFAULT_RECIPIENTS = [
@@ -399,8 +400,17 @@ ${comp}`;
 
                     {/* Status Feedback */}
                     {errorMessage && (
-                        <div className="p-3 bg-rose-50 border border-rose-200 rounded-xl text-xs font-medium text-rose-700 animate-in fade-in">
-                            {errorMessage}
+                        <div className="p-3 bg-rose-50 border border-rose-200 rounded-xl text-xs font-medium text-rose-700 animate-in fade-in space-y-2">
+                            <div>{errorMessage}</div>
+                            {(errorMessage.includes('535') || /invalid login|badcredentials|username and password/i.test(errorMessage)) && (
+                                <Link
+                                    href="/settings"
+                                    onClick={onClose}
+                                    className="inline-flex items-center gap-1 px-2.5 py-1 bg-rose-700 hover:bg-rose-800 text-white rounded-lg font-bold text-[11px] transition-colors"
+                                >
+                                    Update Gmail App Password in Settings →
+                                </Link>
+                            )}
                         </div>
                     )}
 
