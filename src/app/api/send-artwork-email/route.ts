@@ -1,8 +1,8 @@
 import { NextRequest, NextResponse } from 'next/server';
-import { PDFDocument, rgb, StandardFonts } from 'pdf-lib';
-import zlib from 'zlib';
 import { supabase } from '@/utils/supabase/client';
 import { createGmailTransporter } from '@/utils/emailConfig';
+import { stampTodayDateOnAllPages } from '@/utils/artworkDateStamper';
+
 
 function getIndianFormattedDate(date = new Date()): string {
     const parts = new Intl.DateTimeFormat('en-IN', {
@@ -38,98 +38,7 @@ also please check order & artwork both & confirm
 Regards,
 Creative Packaging - Artwork Dept`;
 
-async function detectDateLocations(doc: PDFDocument): Promise<{ pageIdx: number; x: number; y: number }[]> {
-    const locations: { pageIdx: number; x: number; y: number }[] = [];
-    const pages = doc.getPages();
 
-    pages.forEach((page, pageIdx) => {
-        const contents = page.node.Contents();
-        if (!contents) return;
-        const arr = (contents as any).asArray ? (contents as any).asArray() : [contents];
-
-        arr.forEach((ref: any) => {
-            const streamObj = doc.context.lookup(ref) as any;
-            if (!streamObj || !streamObj.contents) return;
-            let str: string;
-            try {
-                str = zlib.inflateSync(Buffer.from(streamObj.contents)).toString('latin1');
-            } catch {
-                str = Buffer.from(streamObj.contents).toString('latin1');
-            }
-
-            // Target immediate Td before Date: marker (hex encoded or plain text)
-            const regex = /([0-9.]+)\s+([0-9.]+)\s+Td\s*\r?\n\s*(?:<0027004400570048001D0003>|\(Date[:]?\))/gi;
-            let match;
-            while ((match = regex.exec(str)) !== null) {
-                const x = parseFloat(match[1]);
-                const y = parseFloat(match[2]);
-                locations.push({ pageIdx, x, y });
-            }
-        });
-    });
-
-    return locations;
-}
-
-async function stampTodayDateOnAllPages(inputBuffer: any, todayStr: string): Promise<any> {
-    const pdfDoc = await PDFDocument.load(inputBuffer);
-    const pages = pdfDoc.getPages();
-    const font = await pdfDoc.embedFont(StandardFonts.Helvetica);
-
-    const locations = await detectDateLocations(pdfDoc);
-
-    if (locations.length > 0) {
-        for (const loc of locations) {
-            const page = pages[loc.pageIdx];
-            if (!page) continue;
-
-            // 1. White rectangle over old date text
-            page.drawRectangle({
-                x: loc.x + 30,
-                y: loc.y - 7,
-                width: 86,
-                height: 18,
-                color: rgb(1, 1, 1),
-            });
-
-            // 2. Stamped today's date
-            page.drawText(todayStr, {
-                x: loc.x + 34,
-                y: loc.y - 2,
-                size: 8.5,
-                font: font,
-                color: rgb(0, 0, 0),
-            });
-        }
-    } else {
-        // Fallback for known multi-page table layouts
-        pages.forEach((page, idx) => {
-            let x = 672;
-            let y = 142;
-            if (idx === 1) y = 120;
-            if (idx === 2) { x = 914; y = 228; }
-
-            page.drawRectangle({
-                x,
-                y,
-                width: 86,
-                height: 18,
-                color: rgb(1, 1, 1),
-            });
-
-            page.drawText(todayStr, {
-                x: x + 4,
-                y: y + 6,
-                size: 8.5,
-                font: font,
-                color: rgb(0, 0, 0),
-            });
-        });
-    }
-
-    const modifiedBytes = await pdfDoc.save();
-    return Buffer.from(modifiedBytes);
-}
 
 export async function POST(req: NextRequest) {
     try {
