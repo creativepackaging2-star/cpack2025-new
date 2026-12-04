@@ -136,7 +136,6 @@ export async function POST(req: NextRequest) {
         const sendAsDownloadLink = fileSizeBytes > GMAIL_MAX_SAFE_BINARY_BYTES;
 
         // 3. Sync stamped full-resolution PDF back to Supabase Storage (required when delivering via link)
-        let hostedViewUrl = '';
         let hostedDownloadUrl = '';
         if (productId || sendAsDownloadLink) {
             const storagePath = resolveStoragePath(pdfUrl, attachmentFilename);
@@ -161,7 +160,6 @@ export async function POST(req: NextRequest) {
             } else {
                 const { data: pub } = supabase.storage.from('product-files').getPublicUrl(storagePath);
                 const versionedUrl = `${pub.publicUrl}?v=${Date.now()}`;
-                hostedViewUrl = versionedUrl;
                 hostedDownloadUrl = `${versionedUrl}&download=${encodeURIComponent(attachmentFilename)}`;
 
                 if (productId) {
@@ -178,22 +176,10 @@ export async function POST(req: NextRequest) {
         // 5. Format professional HTML email
         const deliveryBlockHtml = sendAsDownloadLink
             ? `
-      <div style="background: #eff6ff; border: 1px solid #bfdbfe; border-radius: 12px; padding: 18px; margin-bottom: 16px;">
-        <div style="font-size: 11px; font-weight: 800; color: #1d4ed8; text-transform: uppercase; letter-spacing: 0.05em; margin-bottom: 6px;">
-          Full-Quality Artwork PDF &bull; ${escapeHtml(fileSizeLabel)} &bull; Dated ${escapeHtml(todayStr)}
-        </div>
-        <div style="font-size: 14px; font-weight: 700; color: #0f172a; margin-bottom: 8px;">
-          ${escapeHtml(attachmentFilename)}
-        </div>
-        <p style="font-size: 12.5px; color: #475569; margin: 0 0 14px; line-height: 1.5;">
-          Because this print-ready artwork file is <strong>${escapeHtml(fileSizeLabel)}</strong> (over Gmail's 25 MB direct attachment limit), it is shared at full original quality without any compression.
-        </p>
+      <div>
         <a href="${escapeHtml(hostedDownloadUrl)}" style="display: inline-block; background-color: #2563eb; color: #ffffff; text-decoration: none; font-weight: 700; font-size: 13px; padding: 11px 18px; border-radius: 8px;">
           Download ${escapeHtml(attachmentFilename)} (${escapeHtml(fileSizeLabel)})
         </a>
-        <div style="margin-top: 10px; font-size: 12px;">
-          <a href="${escapeHtml(hostedViewUrl)}" style="color: #1d4ed8; text-decoration: underline;">Open PDF in Browser</a>
-        </div>
       </div>`
             : `
       <div>
@@ -256,9 +242,9 @@ export async function POST(req: NextRequest) {
         const finalSubject = subject || `Artwork for Approval - ${cleanBrand}`;
         const finalBody = message || DEFAULT_APPROVAL_MESSAGE;
 
-        // 6. Send Email (attach directly when <= 17 MiB, otherwise send full-quality direct download link)
+        // 6. Send Email (attach directly when <= 17 MiB, otherwise send full-quality direct download button)
         const textSummary = sendAsDownloadLink
-            ? `${finalBody}\n\nArtwork PDF (${fileSizeLabel}, Dated ${todayStr} - full original quality):\nDownload: ${hostedDownloadUrl}\nView in Browser: ${hostedViewUrl}`
+            ? `${finalBody}\n\nDownload ${attachmentFilename} (${fileSizeLabel}): ${hostedDownloadUrl}`
             : `${finalBody}\n\nAttached: ${attachmentFilename} (Dated: ${todayStr})`;
 
         const info = await transporter.sendMail({
