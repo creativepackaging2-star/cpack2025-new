@@ -3,6 +3,46 @@ import { supabase } from '@/utils/supabase/client';
 import { createGmailTransporter } from '@/utils/emailConfig';
 import { stampTodayDateOnAllPages } from '@/utils/artworkDateStamper';
 
+export const maxDuration = 60;
+
+/**
+ * Gmail enforces a 25 MB total MIME message limit. With ~37% Base64 overhead + headers,
+ * binary attachments above 17 MiB risk 552-5.3.4 MaxSizeError and are delivered via direct link.
+ */
+const GMAIL_MAX_SAFE_BINARY_BYTES = 17 * 1024 * 1024;
+
+function formatFileSize(bytes: number): string {
+    if (bytes >= 1024 * 1024) {
+        return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+    }
+    return `${Math.max(1, Math.round(bytes / 1024))} KB`;
+}
+
+function escapeHtml(text: string): string {
+    return text
+        .replace(/&/g, '&amp;')
+        .replace(/</g, '&lt;')
+        .replace(/>/g, '&gt;')
+        .replace(/"/g, '&quot;');
+}
+
+function resolveStoragePath(pdfUrl: string, fallbackFileName: string): string {
+    try {
+        const parsed = new URL(pdfUrl);
+        const marker = '/product-files/';
+        const idx = parsed.pathname.indexOf(marker);
+        if (idx >= 0) {
+            const raw = decodeURIComponent(parsed.pathname.slice(idx + marker.length)).replace(/^\/+/, '');
+            if (raw.toLowerCase().endsWith('.pdf')) return raw;
+        }
+        const last = decodeURIComponent(parsed.pathname.split('/').pop() || '');
+        if (last.toLowerCase().endsWith('.pdf')) return last;
+    } catch {
+        // Fallback below for non-standard URLs
+    }
+    return `artwork-approvals/${fallbackFileName}`;
+}
+
 
 function getIndianFormattedDate(date = new Date()): string {
     const parts = new Intl.DateTimeFormat('en-IN', {
@@ -50,7 +90,6 @@ export async function POST(req: NextRequest) {
             message,
             pdfUrl,
             productName,
-            artworkCode
         } = body;
 
         if (!recipients || !Array.isArray(recipients) || recipients.length === 0) {
@@ -80,9 +119,9 @@ export async function POST(req: NextRequest) {
         }
 
         const arrayBuffer = await pdfRes.arrayBuffer();
-        let pdfBuffer: any = Buffer.from(arrayBuffer);
+        let pdfBuffer: Buffer = Buffer.from(arrayBuffer);
 
-        // 2. Automatically stamp today's date on ALL pages in the Date field
+        // 2. Automatically stamp today's date on ALL pages in the Date field (lossless, no file size reduction)
         const todayStr = getIndianFormattedDate();
         try {
             pdfBuffer = await stampTodayDateOnAllPages(pdfBuffer, todayStr);
@@ -92,39 +131,75 @@ export async function POST(req: NextRequest) {
 
         const cleanName = (productName || 'Artwork').replace(/[/\\?%*:|"<>]/g, '').trim();
         const attachmentFilename = `${cleanName}.pdf`;
+        const fileSizeBytes = pdfBuffer.length;
+        const fileSizeLabel = formatFileSize(fileSizeBytes);
+        const sendAsDownloadLink = fileSizeBytes > GMAIL_MAX_SAFE_BINARY_BYTES;
 
-        // 3. Keep Supabase storage and product record in sync with the dated PDF (optional background sync)
-        if (productId) {
-            try {
-                // Extract filename from URL (e.g. "Gudcef AV Cartons.pdf")
-                const parsedUrl = new URL(pdfUrl);
-                const pathParts = parsedUrl.pathname.split('/');
-                const storageFileName = decodeURIComponent(pathParts[pathParts.length - 1]);
+        // 3. Sync stamped full-resolution PDF back to Supabase Storage (required when delivering via link)
+        let hostedViewUrl = '';
+        let hostedDownloadUrl = '';
+        if (productId || sendAsDownloadLink) {
+            const storagePath = resolveStoragePath(pdfUrl, attachmentFilename);
+            const { error: uploadErr } = await supabase.storage
+                .from('product-files')
+                .upload(storagePath, pdfBuffer, {
+                    contentType: 'application/pdf',
+                    cacheControl: '60',
+                    upsert: true,
+                });
 
-                if (storageFileName && storageFileName.endsWith('.pdf')) {
-                    const { error: uploadErr } = await supabase.storage
-                        .from('product-files')
-                        .upload(storageFileName, pdfBuffer as any, {
-                            contentType: 'application/pdf',
-                            upsert: true
-                        });
-
-                    if (!uploadErr) {
-                        const updatedUrl = `https://enpcdhhfsnmlhlplnycu.supabase.co/storage/v1/object/public/product-files/${encodeURIComponent(storageFileName)}?v=${Date.now()}`;
-                        await supabase
-                            .from('products')
-                            .update({ artwork_pdf: updatedUrl })
-                            .eq('id', productId);
-                    }
+            if (uploadErr) {
+                console.error('Failed to upload dated PDF to Supabase storage:', uploadErr);
+                if (sendAsDownloadLink) {
+                    return NextResponse.json(
+                        {
+                            error: `Artwork PDF is ${fileSizeLabel} (too large for direct Gmail attachment), and hosting the download link failed: ${uploadErr.message}`,
+                        },
+                        { status: 502 }
+                    );
                 }
-            } catch (syncErr) {
-                console.error('Non-critical: Failed to update Supabase storage with dated PDF:', syncErr);
+            } else {
+                const { data: pub } = supabase.storage.from('product-files').getPublicUrl(storagePath);
+                const versionedUrl = `${pub.publicUrl}?v=${Date.now()}`;
+                hostedViewUrl = versionedUrl;
+                hostedDownloadUrl = `${versionedUrl}&download=${encodeURIComponent(attachmentFilename)}`;
+
+                if (productId) {
+                    await supabase
+                        .from('products')
+                        .update({ artwork_pdf: versionedUrl })
+                        .eq('id', productId);
+                }
             }
         }
 
         // 4. Configured Nodemailer transporter loaded from active settings
 
         // 5. Format professional HTML email
+        const deliveryBlockHtml = sendAsDownloadLink
+            ? `
+      <div style="background: #eff6ff; border: 1px solid #bfdbfe; border-radius: 12px; padding: 18px; margin-bottom: 16px;">
+        <div style="font-size: 11px; font-weight: 800; color: #1d4ed8; text-transform: uppercase; letter-spacing: 0.05em; margin-bottom: 6px;">
+          Full-Quality Artwork PDF &bull; ${escapeHtml(fileSizeLabel)} &bull; Dated ${escapeHtml(todayStr)}
+        </div>
+        <div style="font-size: 14px; font-weight: 700; color: #0f172a; margin-bottom: 8px;">
+          ${escapeHtml(attachmentFilename)}
+        </div>
+        <p style="font-size: 12.5px; color: #475569; margin: 0 0 14px; line-height: 1.5;">
+          Because this print-ready artwork file is <strong>${escapeHtml(fileSizeLabel)}</strong> (over Gmail's 25 MB direct attachment limit), it is shared at full original quality without any compression.
+        </p>
+        <a href="${escapeHtml(hostedDownloadUrl)}" style="display: inline-block; background-color: #2563eb; color: #ffffff; text-decoration: none; font-weight: 700; font-size: 13px; padding: 11px 18px; border-radius: 8px;">
+          Download ${escapeHtml(attachmentFilename)} (${escapeHtml(fileSizeLabel)})
+        </a>
+        <div style="margin-top: 10px; font-size: 12px;">
+          <a href="${escapeHtml(hostedViewUrl)}" style="color: #1d4ed8; text-decoration: underline;">Open PDF in Browser</a>
+        </div>
+      </div>`
+            : `
+      <div>
+        <span class="attach-badge">📎 Attached: ${escapeHtml(attachmentFilename)} (${escapeHtml(fileSizeLabel)})</span>
+      </div>`;
+
         const htmlContent = `
 <!DOCTYPE html>
 <html>
@@ -157,22 +232,20 @@ export async function POST(req: NextRequest) {
       <div class="meta-box">
         <div class="meta-row">
           <span class="meta-label">Product:</span>
-          <span class="meta-val">${getCleanBrandName(productName)}</span>
+          <span class="meta-val">${escapeHtml(getCleanBrandName(productName))}</span>
         </div>
         <div class="meta-row">
           <span class="meta-label">Date:</span>
-          <span class="meta-val">${todayStr}</span>
+          <span class="meta-val">${escapeHtml(todayStr)}</span>
         </div>
       </div>
 
-      <div class="message-box">${message || DEFAULT_APPROVAL_MESSAGE}</div>
+      <div class="message-box">${escapeHtml(message || DEFAULT_APPROVAL_MESSAGE)}</div>
 
-      <div>
-        <span class="attach-badge">📎 Attached: ${attachmentFilename}</span>
-      </div>
+      ${deliveryBlockHtml}
     </div>
     <div class="footer">
-      Sent via Creative Packaging Manufacturing Portal • from ${gmailUser}
+      Sent via Creative Packaging Manufacturing Portal • from ${escapeHtml(gmailUser)}
     </div>
   </div>
 </body>
@@ -183,20 +256,26 @@ export async function POST(req: NextRequest) {
         const finalSubject = subject || `Artwork for Approval - ${cleanBrand}`;
         const finalBody = message || DEFAULT_APPROVAL_MESSAGE;
 
-        // 6. Send Email with dated PDF attachment
+        // 6. Send Email (attach directly when <= 17 MiB, otherwise send full-quality direct download link)
+        const textSummary = sendAsDownloadLink
+            ? `${finalBody}\n\nArtwork PDF (${fileSizeLabel}, Dated ${todayStr} - full original quality):\nDownload: ${hostedDownloadUrl}\nView in Browser: ${hostedViewUrl}`
+            : `${finalBody}\n\nAttached: ${attachmentFilename} (Dated: ${todayStr})`;
+
         const info = await transporter.sendMail({
             from: `"Creative Packaging" <${gmailUser}>`,
             to: recipients,
             subject: finalSubject,
-            text: `${finalBody}\n\nAttached: ${attachmentFilename} (Dated: ${todayStr})`,
+            text: textSummary,
             html: htmlContent,
-            attachments: [
-                {
-                    filename: attachmentFilename,
-                    content: pdfBuffer,
-                    contentType: 'application/pdf',
-                },
-            ],
+            attachments: sendAsDownloadLink
+                ? []
+                : [
+                      {
+                          filename: attachmentFilename,
+                          content: pdfBuffer,
+                          contentType: 'application/pdf',
+                      },
+                  ],
         });
 
         return NextResponse.json({
@@ -205,10 +284,15 @@ export async function POST(req: NextRequest) {
             recipients,
             attachment: attachmentFilename,
             stampedDate: todayStr,
+            deliveryMethod: sendAsDownloadLink ? 'download-link' : 'attachment',
+            fileSizeBytes,
+            fileSizeLabel,
+            downloadUrl: sendAsDownloadLink ? hostedDownloadUrl : undefined,
         });
 
-    } catch (err: any) {
+    } catch (err: unknown) {
+        const errorMessage = err instanceof Error ? err.message : 'Failed to send artwork approval email.';
         console.error('Send Artwork Email Error:', err);
-        return NextResponse.json({ error: err.message || 'Failed to send artwork approval email.' }, { status: 500 });
+        return NextResponse.json({ error: errorMessage }, { status: 500 });
     }
 }

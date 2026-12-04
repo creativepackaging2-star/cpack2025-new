@@ -30,6 +30,7 @@ export default function SendArtworkModal({ isOpen, onClose, product }: SendArtwo
     const [message, setMessage] = useState('');
     const [sending, setSending] = useState(false);
     const [sentSuccess, setSentSuccess] = useState(false);
+    const [deliveryNotice, setDeliveryNotice] = useState<string | null>(null);
     const [errorMessage, setErrorMessage] = useState<string | null>(null);
 
     // Load saved custom recipients from localStorage on mount
@@ -74,6 +75,7 @@ Regards,
 Creative Packaging - Artwork Dept`
             );
             setSentSuccess(false);
+            setDeliveryNotice(null);
             setErrorMessage(null);
         }
     }, [product]);
@@ -138,6 +140,7 @@ Creative Packaging - Artwork Dept`
 
         setSending(true);
         setErrorMessage(null);
+        setDeliveryNotice(null);
 
         try {
             const res = await fetch('/api/send-artwork-email', {
@@ -159,12 +162,21 @@ Creative Packaging - Artwork Dept`
                 throw new Error(data.error || 'Failed to send email');
             }
 
+            if (data.deliveryMethod === 'download-link') {
+                setDeliveryNotice(
+                    `Email sent to ${selectedRecipients.length} recipients with a direct full-quality download link (${data.fileSizeLabel}, too large for direct Gmail attachment).`
+                );
+            } else {
+                setDeliveryNotice(null);
+            }
+
             setSentSuccess(true);
             setTimeout(() => {
                 onClose();
-            }, 2500);
-        } catch (err: any) {
-            setErrorMessage(err.message || 'An error occurred while sending the email.');
+            }, data.deliveryMethod === 'download-link' ? 4000 : 2500);
+        } catch (err: unknown) {
+            const msg = err instanceof Error ? err.message : 'An error occurred while sending the email.';
+            setErrorMessage(msg);
         } finally {
             setSending(false);
         }
@@ -220,7 +232,10 @@ Creative Packaging - Artwork Dept`
                     {sentSuccess && (
                         <div className="p-4 bg-emerald-50 border border-emerald-200 rounded-xl text-emerald-800 text-xs font-bold flex items-center gap-2 animate-in zoom-in-95">
                             <CheckCircle2 className="w-5 h-5 text-emerald-600 shrink-0" />
-                            <span>Email sent successfully with PDF attachment to {selectedRecipients.length} recipients!</span>
+                            <span>
+                                {deliveryNotice ||
+                                    `Email sent successfully with PDF attachment to ${selectedRecipients.length} recipients!`}
+                            </span>
                         </div>
                     )}
 
