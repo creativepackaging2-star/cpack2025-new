@@ -1,8 +1,10 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { PDFDocument, rgb, StandardFonts } from 'pdf-lib';
 import { createGmailTransporter } from '@/utils/emailConfig';
+import { dispatchEmailJob, formatEmailFileSize } from '@/utils/emailLogStore';
 
 export const dynamic = 'force-dynamic';
+export const maxDuration = 60;
 
 // Generates the delivery label PDF in exact A4 paper format
 async function generateDeliveryLabelA4PdfBuffer(orderData: {
@@ -203,11 +205,12 @@ export async function POST(req: NextRequest) {
             deliveryAddress,
             invoiceNo,
             company = 'Packaging',
+            background,
         } = body;
 
         // 1. Validate recipients
         const validRecipients = (Array.isArray(recipients) ? recipients : [recipients])
-            .map((r: string) => (r || '').trim())
+            .map((r: unknown) => String(r || '').trim())
             .filter((r: string) => r.length > 0 && r.includes('@'));
 
         if (validRecipients.length === 0) {
@@ -217,18 +220,7 @@ export async function POST(req: NextRequest) {
             );
         }
 
-        // 2. Generate A4 PDF in-memory (100% serverless safe, exact A4 sheet format)
-        const pdfBuffer = await generateDeliveryLabelA4PdfBuffer({
-            productName,
-            deliveryAddress,
-            invoiceNo,
-            company,
-        });
-
-        const safeName = (productName || 'Product').replace(/[^a-zA-Z0-9_-]/g, '_').replace(/_+/g, '_');
-        const attachmentFilename = `${safeName}_DeliveryLabel.pdf`;
-
-        // 3. Configure Nodemailer with dynamic Gmail SMTP settings
+        // 2. Configure Nodemailer with dynamic Gmail SMTP settings
         const { transporter, gmailUser, gmailPass } = await createGmailTransporter();
 
         if (!gmailUser || !gmailPass) {
@@ -238,11 +230,34 @@ export async function POST(req: NextRequest) {
             );
         }
 
-        // 4. Clean message body (NO delivery address in email body as requested)
-        const defaultText = `Dear Sir / madam,\n\nPlease find attached dispatch box label for ${productName || 'product'}.\n\nThanks,\nCreative Packaging`;
-        const emailText = (message || defaultText).trim();
+        const safeName = (productName || 'Product').replace(/[^a-zA-Z0-9_-]/g, '_').replace(/_+/g, '_');
+        const attachmentFilename = `${safeName}_DeliveryLabel.pdf`;
+        const finalSubject = subject || `Dispatch Box Label - ${productName || 'Product'}`;
 
-        const htmlEmail = `
+        const dispatch = await dispatchEmailJob({
+            background: Boolean(background),
+            logInput: {
+                emailType: 'delivery_label',
+                referenceId: invoiceNo ? String(invoiceNo) : undefined,
+                itemTitle: productName || invoiceNo || 'Delivery Label',
+                subject: finalSubject,
+                recipients: validRecipients,
+                senderEmail: gmailUser,
+                attachmentName: attachmentFilename,
+            },
+            execute: async () => {
+                // Generate A4 PDF in-memory (100% serverless safe, exact A4 sheet format)
+                const pdfBuffer = await generateDeliveryLabelA4PdfBuffer({
+                    productName,
+                    deliveryAddress,
+                    invoiceNo,
+                    company,
+                });
+
+                const defaultText = `Dear Sir / madam,\n\nPlease find attached dispatch box label for ${productName || 'product'}.\n\nThanks,\nCreative Packaging`;
+                const emailText = (message || defaultText).trim();
+
+                const htmlEmail = `
 <!DOCTYPE html>
 <html>
 <head>
@@ -278,27 +293,58 @@ export async function POST(req: NextRequest) {
 </body>
 </html>`;
 
-        // 5. Send Email
-        const info = await transporter.sendMail({
-            from: `"Creative Packaging" <${gmailUser}>`,
-            to: validRecipients.join(', '),
-            subject: subject || `Dispatch Box Label - ${productName || 'Product'}`,
-            text: emailText,
-            html: htmlEmail,
-            attachments: [
-                {
-                    filename: attachmentFilename,
-                    content: pdfBuffer,
-                    contentType: 'application/pdf',
-                }
-            ]
+                const info = await transporter.sendMail({
+                    from: `"Creative Packaging" <${gmailUser}>`,
+                    to: validRecipients.join(', '),
+                    subject: finalSubject,
+                    text: emailText,
+                    html: htmlEmail,
+                    attachments: [
+                        {
+                            filename: attachmentFilename,
+                            content: pdfBuffer,
+                            contentType: 'application/pdf',
+                        },
+                    ],
+                });
+
+                const fileSizeBytes = pdfBuffer.length;
+                const fileSizeLabel = formatEmailFileSize(fileSizeBytes);
+
+                return {
+                    result: {
+                        success: true,
+                        messageId: info.messageId,
+                        recipients: validRecipients,
+                        attachmentFilename,
+                    },
+                    logPatch: {
+                        messageId: info.messageId,
+                        fileSizeBytes,
+                        fileSizeLabel,
+                        deliveryMethod: 'attachment',
+                    },
+                };
+            },
         });
 
+        if (dispatch.queued) {
+            return NextResponse.json(
+                {
+                    success: true,
+                    queued: true,
+                    logId: dispatch.logId,
+                    status: 'sending',
+                    recipients: validRecipients,
+                    attachmentFilename,
+                },
+                { status: 202 }
+            );
+        }
+
         return NextResponse.json({
-            success: true,
-            messageId: info.messageId,
-            recipients: validRecipients,
-            attachmentFilename,
+            ...dispatch.result,
+            logId: dispatch.logId,
         });
     } catch (err: any) {
         console.error('Error sending delivery label email:', err);

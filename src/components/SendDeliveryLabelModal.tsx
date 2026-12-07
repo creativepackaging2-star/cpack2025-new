@@ -3,6 +3,7 @@
 import React, { useState } from 'react';
 import Link from 'next/link';
 import { X, Mail, Plus, Loader2, CheckCircle2, AlertCircle, FileText } from 'lucide-react';
+import { useBackgroundEmail } from './BackgroundEmailContext';
 
 interface SendDeliveryLabelModalProps {
     isOpen: boolean;
@@ -35,6 +36,7 @@ export default function SendDeliveryLabelModal({
     const [errorMsg, setErrorMsg] = useState<string | null>(null);
     const [isSentSuccess, setIsSentSuccess] = useState(false);
     const [sentRecipients, setSentRecipients] = useState<string[]>([]);
+    const { trackEmailJob } = useBackgroundEmail();
 
     if (!isOpen) return null;
 
@@ -94,6 +96,7 @@ export default function SendDeliveryLabelModal({
                     deliveryAddress,
                     invoiceNo,
                     company,
+                    background: true,
                 }),
             });
 
@@ -102,14 +105,29 @@ export default function SendDeliveryLabelModal({
                 throw new Error(data.error || 'Failed to send email.');
             }
 
+            if (data.queued) {
+                trackEmailJob({
+                    logId: data.logId || null,
+                    title: productName || 'Delivery Label',
+                    emailType: 'delivery_label',
+                    recipientsCount: finalRecipients.length,
+                });
+                if (onEmailSentSuccess) {
+                    onEmailSentSuccess(finalRecipients);
+                }
+                handleClose();
+                return;
+            }
+
             setSentRecipients(finalRecipients);
             setIsSentSuccess(true);
             if (onEmailSentSuccess) {
                 onEmailSentSuccess(finalRecipients);
             }
-        } catch (err: any) {
+        } catch (err: unknown) {
+            const msg = err instanceof Error ? err.message : 'An error occurred while sending the email.';
             console.error('Send error:', err);
-            setErrorMsg(err.message || 'An error occurred while sending the email.');
+            setErrorMsg(msg);
         } finally {
             setIsSending(false);
         }

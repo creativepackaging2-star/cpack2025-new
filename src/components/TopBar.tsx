@@ -3,7 +3,7 @@
 import { useState, memo, useCallback, useTransition } from 'react';
 import Link from 'next/link';
 import { usePathname } from 'next/navigation';
-import { LayoutDashboard, Package, ShoppingCart, ClipboardList, User, LogOut, FileText, ShoppingBag, Menu, X, Tally2, CheckSquare, Settings } from 'lucide-react';
+import { LayoutDashboard, Package, ShoppingCart, ClipboardList, User, LogOut, FileText, ShoppingBag, Menu, X, Tally2, CheckSquare, Settings, Mail } from 'lucide-react';
 import { twMerge } from 'tailwind-merge';
 import { useAuth } from './AuthProvider';
 import { useLayout } from './LayoutContext';
@@ -18,6 +18,7 @@ const navigation = [
     { name: 'Quotations', href: '/quotations', icon: FileText, iconColor: '#DA3D27' },
     { name: 'Inventory', href: '/inventory', icon: ClipboardList, iconColor: '#718A9E' },
     { name: 'To-Do', href: '/todos', icon: CheckSquare, iconColor: '#14804A' },
+    { name: 'Emails Log', href: '/email-logs', icon: Mail, iconColor: '#4F46E5' },
 ];
 
 const TopNavItem = memo(({ item, isActive, onClick }: any) => (

@@ -1,7 +1,7 @@
 'use client';
 
 import React, { useState } from 'react';
-import { Menu, X, LayoutDashboard, Package, ShoppingCart, ShoppingBag, FileText, ClipboardList, CheckSquare, Settings, User, LogOut } from 'lucide-react';
+import { Menu, X, LayoutDashboard, Package, ShoppingCart, ShoppingBag, FileText, ClipboardList, CheckSquare, Settings, User, LogOut, Mail } from 'lucide-react';
 import Link from 'next/link';
 import { usePathname } from 'next/navigation';
 import { twMerge } from 'tailwind-merge';
@@ -17,6 +17,7 @@ const navigation = [
     { name: 'Quotations', href: '/quotations', icon: ClipboardList, iconColor: '#DA3D27' },
     { name: 'Inventory', href: '/inventory', icon: ClipboardList, iconColor: '#718A9E' },
     { name: 'To-Do', href: '/todos', icon: CheckSquare, iconColor: '#14804A' },
+    { name: 'Emails Log', href: '/email-logs', icon: Mail, iconColor: '#4F46E5' },
     { name: 'Settings', href: '/settings', icon: Settings, iconColor: '#3B556E' },
 ];
 

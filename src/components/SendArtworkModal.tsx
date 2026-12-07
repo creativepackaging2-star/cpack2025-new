@@ -4,6 +4,7 @@ import { useState, useEffect } from 'react';
 import Link from 'next/link';
 import { Mail, Send, X, Check, Plus, Trash2, Loader2, Paperclip, CheckCircle2 } from 'lucide-react';
 import { PdfLogo } from './FileLogos';
+import { useBackgroundEmail } from './BackgroundEmailContext';
 
 const DEFAULT_RECIPIENTS = [
     'kiran@bdrpharma.com',
@@ -32,6 +33,7 @@ export default function SendArtworkModal({ isOpen, onClose, product }: SendArtwo
     const [sentSuccess, setSentSuccess] = useState(false);
     const [deliveryNotice, setDeliveryNotice] = useState<string | null>(null);
     const [errorMessage, setErrorMessage] = useState<string | null>(null);
+    const { trackEmailJob } = useBackgroundEmail();
 
     // Load saved custom recipients from localStorage on mount
     useEffect(() => {
@@ -154,12 +156,24 @@ Creative Packaging - Artwork Dept`
                     pdfUrl: product.artwork_pdf,
                     productName: product.product_name,
                     artworkCode: product.artwork_code,
+                    background: true,
                 }),
             });
 
             const data = await res.json();
             if (!res.ok) {
                 throw new Error(data.error || 'Failed to send email');
+            }
+
+            if (data.queued) {
+                trackEmailJob({
+                    logId: data.logId || null,
+                    title: product.product_name || 'Artwork',
+                    emailType: 'artwork',
+                    recipientsCount: selectedRecipients.length,
+                });
+                onClose();
+                return;
             }
 
             if (data.deliveryMethod === 'download-link') {

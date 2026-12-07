@@ -3,6 +3,7 @@
 import React, { useState, useEffect } from 'react';
 import Link from 'next/link';
 import { Mail, Send, X, Check, Plus, Trash2, Loader2, Paperclip, CheckCircle2, Package, FileText } from 'lucide-react';
+import { useBackgroundEmail } from './BackgroundEmailContext';
 
 const DEFAULT_RECIPIENTS = [
     'kiran@bdrpharma.com',
@@ -82,6 +83,7 @@ export default function SendInvoiceEmailModal({ isOpen, onClose, invoice }: Send
     const [sending, setSending] = useState(false);
     const [sentSuccess, setSentSuccess] = useState(false);
     const [errorMessage, setErrorMessage] = useState<string | null>(null);
+    const { trackEmailJob } = useBackgroundEmail();
 
     // Load saved custom recipients from localStorage on mount
     useEffect(() => {
@@ -208,6 +210,7 @@ ${comp}`;
                         quantity: o.qty_delivered || o.quantity || 0,
                         packing: o.packing_detail,
                     })),
+                    background: true,
                 }),
             });
 
@@ -216,14 +219,26 @@ ${comp}`;
                 throw new Error(data.error || 'Failed to send invoice email.');
             }
 
+            if (data.queued) {
+                trackEmailJob({
+                    logId: data.logId || null,
+                    title: invoice.invoice_number || 'Sales Invoice',
+                    emailType: 'invoice',
+                    recipientsCount: selectedRecipients.length,
+                });
+                onClose();
+                return;
+            }
+
             setSentSuccess(true);
             setTimeout(() => {
                 onClose();
             }, 2200);
 
-        } catch (err: any) {
+        } catch (err: unknown) {
+            const msg = err instanceof Error ? err.message : 'Something went wrong while sending the email.';
             console.error('Email send failed:', err);
-            setErrorMessage(err.message || 'Something went wrong while sending the email.');
+            setErrorMessage(msg);
         } finally {
             setSending(false);
         }

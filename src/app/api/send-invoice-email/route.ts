@@ -4,6 +4,7 @@ import path from 'path';
 import { getRequestOrigin } from '@/utils/generateCoaPdf';
 import { compileDispatchPackageForInvoice } from '@/utils/dispatchPackageBuilder';
 import { createGmailTransporter } from '@/utils/emailConfig';
+import { dispatchEmailJob, formatEmailFileSize } from '@/utils/emailLogStore';
 
 export const maxDuration = 60;
 
@@ -22,46 +23,66 @@ export async function POST(req: NextRequest) {
             company,
             totalBoxes,
             products = [],
+            background,
         } = body;
 
-        if (!recipients || !Array.isArray(recipients) || recipients.length === 0) {
+        const cleanRecipients = (Array.isArray(recipients) ? recipients : [])
+            .map((r: unknown) => String(r || '').trim())
+            .filter((r: string) => r.length > 0 && r.includes('@'));
+
+        if (cleanRecipients.length === 0) {
             return NextResponse.json({ error: 'At least one recipient email address is required.' }, { status: 400 });
         }
 
         const { transporter, gmailUser } = await createGmailTransporter();
 
-        // 1. Locate attachment PDF
         const sanitizedInvNo = (invoiceNo || '').trim();
-        let pdfBuffer: Buffer | null = null;
-        let attachmentFilename = `Dispatch_Documents_${sanitizedInvNo}.pdf`;
+        const attachmentFilename = `Dispatch_Documents_${sanitizedInvNo}.pdf`;
+        const finalSubject = subject || `Dispatch Documents & Invoice ${sanitizedInvNo} - ${customerName}`;
+        const requestOrigin = getRequestOrigin(req);
+        const cookieHeader = req.headers.get('cookie') || undefined;
 
-        // Check in public/downloads
-        const publicPath = path.join(process.cwd(), 'public', 'downloads', `Dispatch_Documents_${sanitizedInvNo}.pdf`);
-        const altPublicPath = path.join(process.cwd(), 'public', 'downloads', `Dispatch_Package_${sanitizedInvNo}.pdf`);
-        const windowsUserPath = path.join('C:', 'Users', 'Admin', 'Downloads', `Dispatch_Package_${sanitizedInvNo}.pdf`);
+        const dispatch = await dispatchEmailJob({
+            background: Boolean(background),
+            logInput: {
+                emailType: 'invoice',
+                referenceId: sanitizedInvNo || undefined,
+                itemTitle: sanitizedInvNo ? `${sanitizedInvNo}${customerName ? ` • ${customerName}` : ''}` : (customerName || 'Sales Invoice'),
+                subject: finalSubject,
+                recipients: cleanRecipients,
+                senderEmail: gmailUser,
+                attachmentName: attachmentFilename,
+            },
+            execute: async () => {
+                // 1. Locate attachment PDF
+                let pdfBuffer: Buffer | null = null;
 
-        if (fs.existsSync(publicPath)) {
-            pdfBuffer = fs.readFileSync(publicPath);
-        } else if (fs.existsSync(altPublicPath)) {
-            pdfBuffer = fs.readFileSync(altPublicPath);
-        } else if (fs.existsSync(windowsUserPath)) {
-            pdfBuffer = fs.readFileSync(windowsUserPath);
-        } else if (sanitizedInvNo) {
-            try {
-                const compiled = await compileDispatchPackageForInvoice(sanitizedInvNo, {
-                    baseUrl: getRequestOrigin(req),
-                    cookieHeader: req.headers.get('cookie') || undefined,
-                });
-                if (compiled) {
-                    pdfBuffer = compiled.buffer;
+                const publicPath = path.join(process.cwd(), 'public', 'downloads', `Dispatch_Documents_${sanitizedInvNo}.pdf`);
+                const altPublicPath = path.join(process.cwd(), 'public', 'downloads', `Dispatch_Package_${sanitizedInvNo}.pdf`);
+                const windowsUserPath = path.join('C:', 'Users', 'Admin', 'Downloads', `Dispatch_Package_${sanitizedInvNo}.pdf`);
+
+                if (fs.existsSync(publicPath)) {
+                    pdfBuffer = fs.readFileSync(publicPath);
+                } else if (fs.existsSync(altPublicPath)) {
+                    pdfBuffer = fs.readFileSync(altPublicPath);
+                } else if (fs.existsSync(windowsUserPath)) {
+                    pdfBuffer = fs.readFileSync(windowsUserPath);
+                } else if (sanitizedInvNo) {
+                    try {
+                        const compiled = await compileDispatchPackageForInvoice(sanitizedInvNo, {
+                            baseUrl: requestOrigin,
+                            cookieHeader,
+                        });
+                        if (compiled) {
+                            pdfBuffer = compiled.buffer;
+                        }
+                    } catch (compileErr) {
+                        console.warn('Could not compile invoice attachment on the fly:', compileErr);
+                    }
                 }
-            } catch (compileErr) {
-                console.warn('Could not compile invoice attachment on the fly:', compileErr);
-            }
-        }
 
-        // 2. Build HTML products table
-        const productsHtmlRows = products.map((p: any) => `
+                // 2. Build HTML products table
+                const productsHtmlRows = products.map((p: { name?: string; product_name?: string; quantity?: number; qty_delivered?: number; packing?: string; packing_detail?: string }) => `
             <tr style="border-bottom: 1px solid #e2e8f0;">
                 <td style="padding: 10px 12px; font-weight: 600; color: #0f172a; font-size: 13px;">${p.name || p.product_name}</td>
                 <td style="padding: 10px 12px; text-align: right; font-weight: 700; color: #1e293b; font-size: 13px;">${Number(p.quantity || p.qty_delivered || 0).toLocaleString()} pcs</td>
@@ -69,21 +90,21 @@ export async function POST(req: NextRequest) {
             </tr>
         `).join('');
 
-        const effectiveCompany = (company || '').toLowerCase().includes('print')
-            ? 'Creative Printers'
-            : ((company || '').toLowerCase().includes('enter') ? 'Creative Enterprise' : 'Creative Packaging');
+                const effectiveCompany = (company || '').toLowerCase().includes('print')
+                    ? 'Creative Printers'
+                    : ((company || '').toLowerCase().includes('enter') ? 'Creative Enterprise' : 'Creative Packaging');
 
-        const effectivePlant = plant || (() => {
-            const low = ((customerName || '') + ' ' + (invoiceNo || '')).toLowerCase();
-            if (low.includes('halol')) return 'BDR Halol';
-            if (low.includes('padra')) return 'BDR Padra';
-            if (low.includes('samrudh') || low.includes('boisar') || low.includes('tarapur')) return 'Samrudh Boisar';
-            if (low.includes('bhiwandi')) return 'BDR Bhiwandi';
-            return customerName || 'BDR Pharmaceuticals';
-        })();
+                const effectivePlant = plant || (() => {
+                    const low = ((customerName || '') + ' ' + (invoiceNo || '')).toLowerCase();
+                    if (low.includes('halol')) return 'BDR Halol';
+                    if (low.includes('padra')) return 'BDR Padra';
+                    if (low.includes('samrudh') || low.includes('boisar') || low.includes('tarapur')) return 'Samrudh Boisar';
+                    if (low.includes('bhiwandi')) return 'BDR Bhiwandi';
+                    return customerName || 'BDR Pharmaceuticals';
+                })();
 
-        // 3. Clean HTML Email Body
-        const htmlContent = `
+                // 3. Clean HTML Email Body
+                const htmlContent = `
 <!DOCTYPE html>
 <html>
 <head>
@@ -170,34 +191,67 @@ export async function POST(req: NextRequest) {
 </html>
         `;
 
-        // 4. Construct plain text fallback
-        let plainText = message || `Please find attached the Tax Invoice, Certificates of Analysis & E-way Bill.\n\nInvoice Details:\nInvoice No: ${sanitizedInvNo}\nInvoice Date: ${invoiceDate}\nPlant: ${effectivePlant}\n${poNumber ? `PO Number: ${poNumber}\n` : ''}${totalBoxes ? `Total Boxes: ${totalBoxes} Boxes\n` : ''}\nKindly acknowledge receipt.\n\nRegards,\nAccounts Department\n${effectiveCompany}`;
+                // 4. Construct plain text fallback
+                const plainText = message || `Please find attached the Tax Invoice, Certificates of Analysis & E-way Bill.\n\nInvoice Details:\nInvoice No: ${sanitizedInvNo}\nInvoice Date: ${invoiceDate}\nPlant: ${effectivePlant}\n${poNumber ? `PO Number: ${poNumber}\n` : ''}${totalBoxes ? `Total Boxes: ${totalBoxes} Boxes\n` : ''}\nKindly acknowledge receipt.\n\nRegards,\nAccounts Department\n${effectiveCompany}`;
 
-        // 5. Send mail
-        const mailOptions: any = {
-            from: `"${effectiveCompany}" <${gmailUser}>`,
-            to: recipients,
-            subject: subject || `Dispatch Documents & Invoice ${sanitizedInvNo} - ${customerName}`,
-            text: plainText,
-            html: htmlContent,
-            attachments: [],
-        };
+                // 5. Send mail
+                const attachments = pdfBuffer
+                    ? [
+                          {
+                              filename: attachmentFilename,
+                              content: pdfBuffer,
+                              contentType: 'application/pdf',
+                          },
+                      ]
+                    : [];
 
-        if (pdfBuffer) {
-            mailOptions.attachments.push({
-                filename: attachmentFilename,
-                content: pdfBuffer,
-                contentType: 'application/pdf',
-            });
+                const info = await transporter.sendMail({
+                    from: `"${effectiveCompany}" <${gmailUser}>`,
+                    to: cleanRecipients,
+                    subject: finalSubject,
+                    text: plainText,
+                    html: htmlContent,
+                    attachments,
+                });
+
+                const fileSizeBytes = pdfBuffer?.length;
+                const fileSizeLabel = pdfBuffer ? formatEmailFileSize(pdfBuffer.length) : undefined;
+
+                return {
+                    result: {
+                        success: true,
+                        messageId: info.messageId,
+                        recipients: cleanRecipients,
+                        attachment: pdfBuffer ? attachmentFilename : null,
+                    },
+                    logPatch: {
+                        messageId: info.messageId,
+                        attachmentName: pdfBuffer ? attachmentFilename : undefined,
+                        fileSizeBytes,
+                        fileSizeLabel,
+                        deliveryMethod: pdfBuffer ? 'attachment' : 'none',
+                    },
+                };
+            },
+        });
+
+        if (dispatch.queued) {
+            return NextResponse.json(
+                {
+                    success: true,
+                    queued: true,
+                    logId: dispatch.logId,
+                    status: 'sending',
+                    recipients: cleanRecipients,
+                    attachment: attachmentFilename,
+                },
+                { status: 202 }
+            );
         }
 
-        const info = await transporter.sendMail(mailOptions);
-
         return NextResponse.json({
-            success: true,
-            messageId: info.messageId,
-            recipients,
-            attachment: pdfBuffer ? attachmentFilename : null,
+            ...dispatch.result,
+            logId: dispatch.logId,
         });
 
     } catch (err: any) {

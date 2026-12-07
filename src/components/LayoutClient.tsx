@@ -8,6 +8,7 @@ import { useEffect } from 'react';
 import { Loader2, ShieldCheck } from 'lucide-react';
 
 import { LayoutProvider } from './LayoutContext';
+import { BackgroundEmailProvider } from './BackgroundEmailContext';
 
 export default function LayoutClient({ children }: { children: React.ReactNode }) {
     const { user, loading } = useAuth();
@@ -25,7 +26,7 @@ export default function LayoutClient({ children }: { children: React.ReactNode }
     }, [user, loading, isLoginPage, isCoaPage, isDeliveryLabelsPage, router]);
 
     if (isLoginPage || isCoaPage || isDeliveryLabelsPage) {
-        return <>{children}</>;
+        return <BackgroundEmailProvider>{children}</BackgroundEmailProvider>;
     }
 
     if (loading) {
@@ -57,8 +58,10 @@ export default function LayoutClient({ children }: { children: React.ReactNode }
     }
 
     return (
-        <LayoutProvider>
-            <AppLayout>{children}</AppLayout>
-        </LayoutProvider>
+        <BackgroundEmailProvider>
+            <LayoutProvider>
+                <AppLayout>{children}</AppLayout>
+            </LayoutProvider>
+        </BackgroundEmailProvider>
     );
 }
