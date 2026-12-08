@@ -12,6 +12,11 @@ import {
     ORDER_COA_SELECT_QUERY,
 } from '@/utils/generateCoaPdf';
 import { resolveZohoAddress } from '@/utils/zohoAddressHelper';
+import {
+    saveZohoSyncSnapshot,
+    markInvoicesCacheDirty,
+    ZohoSyncedLineMap,
+} from '@/utils/zohoSync';
 
 export const dynamic = 'force-dynamic';
 export const maxDuration = 60;
@@ -99,6 +104,8 @@ export async function POST(req: NextRequest) {
 
         let finalInvoiceNumber = '';
         let zohoInvoiceId = '';
+        let zohoLastModifiedTime = '';
+        let zohoCreatedLineItems: { line_item_id?: string }[] = [];
         let invoiceViewUrl = '';
         let officialInvoicePdfBuffer: Buffer | null = null;
 
@@ -255,6 +262,8 @@ export async function POST(req: NextRequest) {
             }
 
             zohoInvoiceId = createData.invoice.invoice_id;
+            zohoLastModifiedTime = createData.invoice.last_modified_time || new Date().toISOString();
+            zohoCreatedLineItems = Array.isArray(createData.invoice.line_items) ? createData.invoice.line_items : [];
             invoiceViewUrl = createData.invoice.invoice_url;
             finalInvoiceNumber = createData.invoice.invoice_number || finalInvoiceNumber;
 
@@ -285,6 +294,31 @@ export async function POST(req: NextRequest) {
                     status: 'Complete'
                 })
                 .eq('id', ord.id);
+        }
+
+        if (!isEnterprise && zohoInvoiceId) {
+            const mappedItems: ZohoSyncedLineMap[] = orders.map((ord, idx) => {
+                const poInfo = parseOrderPoInfo(ord.remarks, ord.rate);
+                return {
+                    orderId: Number(ord.id),
+                    zohoLineItemId: zohoCreatedLineItems[idx]?.line_item_id
+                        ? String(zohoCreatedLineItems[idx].line_item_id)
+                        : undefined,
+                    productName: ord.product_name || '',
+                    materialCode: poInfo.materialCode,
+                    qty: Number(ord.qty_delivered || ord.quantity || 0),
+                    rate: Number(poInfo.isTagged && poInfo.rate ? poInfo.rate : ord.rate || 0),
+                };
+            });
+            await saveZohoSyncSnapshot({
+                invoiceNumber: finalInvoiceNumber,
+                zohoId: String(zohoInvoiceId),
+                orgId: zohoOrgId,
+                lastModifiedTime: zohoLastModifiedTime,
+                updatedAt: new Date().toISOString(),
+                items: mappedItems,
+            });
+            markInvoicesCacheDirty();
         }
 
         // 3. Build Unified 3-Copy Invoices + Client COAs Package

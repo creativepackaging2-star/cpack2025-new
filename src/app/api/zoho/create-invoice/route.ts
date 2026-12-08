@@ -1,6 +1,11 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { supabase } from '@/utils/supabase/client';
 import { resolveZohoAddress } from '@/utils/zohoAddressHelper';
+import {
+    saveZohoSyncSnapshot,
+    markInvoicesCacheDirty,
+    ZohoSyncedLineMap,
+} from '@/utils/zohoSync';
 
 function formatDateForZoho(dateStr: string): string {
     if (!dateStr) {
@@ -277,6 +282,32 @@ export async function POST(req: NextRequest) {
         }
 
         const invoice = zohoInvoiceData.invoice;
+
+        if (invoice?.invoice_id && invoice?.invoice_number) {
+            const zLines: { line_item_id?: string }[] = Array.isArray(invoice.line_items) ? invoice.line_items : [];
+            const mappedItems: ZohoSyncedLineMap[] = [];
+            (items || []).forEach((it: { orderId?: number | string; name?: string; materialCode?: string; quantity?: number; rate?: number }, idx: number) => {
+                if (it.orderId && it.orderId !== 'proc-charge-line') {
+                    mappedItems.push({
+                        orderId: Number(it.orderId),
+                        zohoLineItemId: zLines[idx]?.line_item_id ? String(zLines[idx].line_item_id) : undefined,
+                        productName: it.name || '',
+                        materialCode: it.materialCode,
+                        qty: Number(it.quantity || 0),
+                        rate: Number(it.rate || 0),
+                    });
+                }
+            });
+            await saveZohoSyncSnapshot({
+                invoiceNumber: String(invoice.invoice_number),
+                zohoId: String(invoice.invoice_id),
+                orgId: zohoOrgId,
+                lastModifiedTime: invoice.last_modified_time || new Date().toISOString(),
+                updatedAt: new Date().toISOString(),
+                items: mappedItems,
+            });
+            markInvoicesCacheDirty();
+        }
 
         return NextResponse.json({
             success: true,

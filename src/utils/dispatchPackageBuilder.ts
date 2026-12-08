@@ -7,6 +7,12 @@ import {
     getCompanyBranding,
     ORDER_COA_SELECT_QUERY,
 } from '@/utils/generateCoaPdf';
+import {
+    getZohoAccessToken,
+    findZohoInvoiceByNumber,
+    listZohoSyncSnapshots,
+    reconcileZohoInvoiceWithOrders,
+} from '@/utils/zohoSync';
 
 export interface CompilePackageOptions {
     baseUrl?: string;
@@ -28,56 +34,78 @@ export async function compileDispatchPackageForInvoice(
     if (!trimmed) return null;
 
     const fileName = `Dispatch_Documents_${trimmed}.pdf`;
+    const candidates = [
+        path.join(process.cwd(), 'public', 'downloads', fileName),
+        path.join(process.cwd(), 'public', 'downloads', `Dispatch_Package_${trimmed}.pdf`),
+        path.join('C:', 'Users', 'Admin', 'Downloads', fileName),
+    ];
 
-    if (options.useDiskCache !== false) {
-        const candidates = [
-            path.join(process.cwd(), 'public', 'downloads', fileName),
-            path.join(process.cwd(), 'public', 'downloads', `Dispatch_Package_${trimmed}.pdf`),
-            path.join('C:', 'Users', 'Admin', 'Downloads', fileName),
-        ];
-
+    const findCachedPdfOnDisk = (minMtimeMs = 0): { buffer: Buffer; fileName: string } | null => {
         for (const p of candidates) {
             if (fs.existsSync(p)) {
-                return { buffer: fs.readFileSync(p), fileName };
+                try {
+                    const stat = fs.statSync(p);
+                    if (!minMtimeMs || isNaN(minMtimeMs) || stat.mtimeMs >= minMtimeMs) {
+                        return { buffer: fs.readFileSync(p), fileName };
+                    }
+                } catch {
+                    // Ignore read/stat errors and regenerate
+                }
             }
         }
-    }
-
-    const zohoClientId = process.env.ZOHO_CLIENT_ID || '1000.KQGYJ0LFL0T9WADU4SCLRN3EW2QQIK';
-    const zohoClientSecret = process.env.ZOHO_CLIENT_SECRET || '4830f463f279d0aa784dcede69553d81307437d76d';
-    const zohoRefreshToken = process.env.ZOHO_REFRESH_TOKEN || '1000.a1389a71ee7491506a5800d9ddcb7c44.fcdb49d63bcba81f27489c06e92d1d7c';
-
-    const tokenRes = await fetch(
-        `https://accounts.zoho.com/oauth/v2/token?refresh_token=${zohoRefreshToken}&client_id=${zohoClientId}&client_secret=${zohoClientSecret}&grant_type=refresh_token`,
-        { method: 'POST' }
-    );
-    const tokenData = await tokenRes.json();
-    const accessToken = tokenData.access_token;
-    if (!accessToken) throw new Error('Failed to obtain Zoho access token');
-
-    const orgIds = ['649079892', '651108650'];
-    if (trimmed.startsWith('S-')) {
-        orgIds.reverse();
-    }
-
-    let zohoInvoiceId: string | null = null;
-    let matchedOrgId = orgIds[0];
-
-    for (const orgId of orgIds) {
-        const searchRes = await fetch(
-            `https://www.zohoapis.com/books/v3/invoices?organization_id=${orgId}&invoice_number=${encodeURIComponent(trimmed)}`,
-            { headers: { Authorization: `Zoho-oauthtoken ${accessToken}` } }
-        );
-        const searchData = await searchRes.json();
-        if (searchData.invoices && searchData.invoices.length > 0) {
-            zohoInvoiceId = searchData.invoices[0].invoice_id;
-            matchedOrgId = orgId;
-            break;
-        }
-    }
-
-    if (!zohoInvoiceId) {
         return null;
+    };
+
+    // Creative Enterprise (P-) invoices exist only in Supabase, not in Zoho Books
+    if (trimmed.toUpperCase().startsWith('P-')) {
+        if (options.useDiskCache !== false) {
+            const cached = findCachedPdfOnDisk();
+            if (cached) return cached;
+        }
+        return null;
+    }
+
+    const accessToken = await getZohoAccessToken();
+    if (!accessToken) {
+        if (options.useDiskCache !== false) {
+            const cached = findCachedPdfOnDisk();
+            if (cached) return cached;
+        }
+        throw new Error('Failed to obtain Zoho access token');
+    }
+
+    const found = await findZohoInvoiceByNumber(trimmed, accessToken);
+    if (!found) {
+        return null;
+    }
+
+    const matchedOrgId = found.orgId;
+    const zohoInvoiceId = found.detail.invoice_id;
+    const zModStr = found.detail.last_modified_time || found.summary.last_modified_time || '';
+    const zModMs = zModStr ? Date.parse(zModStr) : 0;
+
+    // Ensure Supabase orders match Zoho's live line items before trusting any cached PDF or rendering COAs
+    const snapshots = await listZohoSyncSnapshots();
+    const existingSnap = snapshots.get(trimmed);
+    let reconciledChanged = false;
+    if (
+        !existingSnap ||
+        (zModStr && existingSnap.lastModifiedTime !== zModStr) ||
+        (found.detail.status || '').toLowerCase() === 'void'
+    ) {
+        const rec = await reconcileZohoInvoiceWithOrders({
+            zohoDetail: found.detail,
+            orgId: matchedOrgId,
+            existingSnap,
+        });
+        reconciledChanged = rec.changed;
+    }
+
+    if (options.useDiskCache !== false && !reconciledChanged) {
+        const freshCached = findCachedPdfOnDisk(zModMs);
+        if (freshCached) {
+            return freshCached;
+        }
     }
 
     const pdfFetchRes = await fetch(
@@ -92,9 +120,10 @@ export async function compileDispatchPackageForInvoice(
     const zohoDoc = await PDFDocument.load(officialPdfBuffer);
 
     const mergedDoc = await PDFDocument.create();
+    const zohoIndices = zohoDoc.getPageIndices();
     for (let copy = 1; copy <= 3; copy++) {
-        const [copiedPage] = await mergedDoc.copyPages(zohoDoc, [0]);
-        mergedDoc.addPage(copiedPage);
+        const copiedPages = await mergedDoc.copyPages(zohoDoc, zohoIndices);
+        copiedPages.forEach((p) => mergedDoc.addPage(p));
     }
 
     const { data: orders } = await supabase
