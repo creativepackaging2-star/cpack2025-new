@@ -513,21 +513,6 @@ ${renderCoaContainerHtml(ord, brand)}
 </html>`;
 }
 
-function generateMultiCoaHtml(entries: Array<{ ord: CoaOrderData; brand: CoaCompanyConfig }>): string {
-    return `<!DOCTYPE html>
-<html>
-<head>
-<meta charset="utf-8">
-<title>Certificates_Of_Analysis</title>
-<link rel="stylesheet" href="${COA_GOOGLE_FONTS_LINK}" />
-<style>${COA_SHARED_CSS}</style>
-</head>
-<body>
-${entries.map(({ ord, brand }) => renderCoaContainerHtml(ord, brand)).join('\n')}
-</body>
-</html>`;
-}
-
 async function launchCoaBrowser(): Promise<Browser> {
     const localChromeCandidates = [
         process.env.CHROME_PATH,
@@ -696,80 +681,55 @@ export async function appendCoasToMergedDoc(
     }
 
     try {
-        // Fast single-pass Chromium batch render: avoids N network round-trips & shares embedded fonts
+        const entries = enrichedOrders.map((ord) => ({
+            ord,
+            brand:
+                typeof options.companyOrConfig === 'object' && options.companyOrConfig !== null
+                    ? options.companyOrConfig
+                    : getCompanyBranding(options.companyOrConfig || ord.from_our_company || ord.invoice_no),
+        }));
+        const renderedBuffers: (Buffer | null)[] = new Array(entries.length).fill(null);
+
         if (browser) {
-            try {
-                const entries = enrichedOrders.map((ord) => ({
-                    ord,
-                    brand:
-                        typeof options.companyOrConfig === 'object' && options.companyOrConfig !== null
-                            ? options.companyOrConfig
-                            : getCompanyBranding(options.companyOrConfig || ord.from_our_company || ord.invoice_no),
-                }));
-                const batchPage = await browser.newPage();
-                try {
-                    await batchPage.setViewport({ width: 1200, height: 1600 });
-                    await batchPage.setContent(generateMultiCoaHtml(entries), {
-                        waitUntil: 'networkidle0',
-                        timeout: 15000,
-                    });
-                    await batchPage.evaluate(async () => {
-                        await Promise.allSettled([
-                            document.fonts.load('400 36px "Herr Von Muellerhoff"'),
-                            document.fonts.load('400 13px "Montserrat"'),
-                            document.fonts.load('600 13px "Montserrat"'),
-                            document.fonts.load('700 13px "Montserrat"'),
-                        ]);
-                        await document.fonts.ready;
-                    });
-                    await batchPage.emulateMediaType('print');
-                    const batchPdf = Buffer.from(
-                        await batchPage.pdf({
-                            format: 'A4',
-                            printBackground: true,
-                            margin: { top: '0mm', right: '0mm', bottom: '0mm', left: '0mm' },
-                        })
-                    );
-                    const coaDoc = await PDFDocument.load(batchPdf);
-                    if (coaDoc.getPageCount() === enrichedOrders.length) {
-                        const copied = await mergedDoc.copyPages(coaDoc, coaDoc.getPageIndices());
-                        copied.forEach((p) => mergedDoc.addPage(p));
-                        return;
-                    }
-                    console.warn(
-                        `Batch COA page count (${coaDoc.getPageCount()}) differed from orders (${enrichedOrders.length}), falling back to per-order render.`
-                    );
-                } finally {
-                    await batchPage.close().catch(() => {});
-                }
-            } catch (batchErr) {
-                console.warn('Batch COA Chromium render failed, falling back to per-order render:', batchErr);
+            const CONCURRENCY = 4;
+            for (let i = 0; i < entries.length; i += CONCURRENCY) {
+                const chunk = entries.slice(i, i + CONCURRENCY);
+                const chunkBuffers = await Promise.all(
+                    chunk.map(async ({ ord, brand }) => {
+                        try {
+                            return await renderOrderPageToPdfWithBrowser(
+                                browser!,
+                                ord,
+                                brand,
+                                options.baseUrl,
+                                options.cookieHeader
+                            );
+                        } catch (renderErr) {
+                            console.warn(`Puppeteer COA render failed for order ${ord.id}, using emergency fallback:`, renderErr);
+                            return null;
+                        }
+                    })
+                );
+                chunkBuffers.forEach((buf, offset) => {
+                    renderedBuffers[i + offset] = buf;
+                });
             }
         }
 
-        for (const ord of enrichedOrders) {
-            const brand =
-                typeof options.companyOrConfig === 'object' && options.companyOrConfig !== null
-                    ? options.companyOrConfig
-                    : getCompanyBranding(options.companyOrConfig || ord.from_our_company || ord.invoice_no);
+        for (let idx = 0; idx < entries.length; idx++) {
+            const { ord, brand } = entries[idx];
+            const pdfBuffer = renderedBuffers[idx];
 
-            if (browser) {
+            if (pdfBuffer) {
                 try {
-                    const pdfBuffer = await renderOrderPageToPdfWithBrowser(
-                        browser,
-                        ord,
-                        brand,
-                        options.baseUrl,
-                        options.cookieHeader
-                    );
                     const coaDoc = await PDFDocument.load(pdfBuffer);
                     const pageCount = coaDoc.getPageCount();
-                    const indices = Array.from({ length: Math.min(pageCount, 1) }, (_, idx) => idx);
+                    const indices = Array.from({ length: Math.min(pageCount, 1) }, (_, pageIdx) => pageIdx);
                     const copied = await mergedDoc.copyPages(coaDoc, indices);
                     copied.forEach((p) => mergedDoc.addPage(p));
                     continue;
-                } catch (renderErr) {
-                    console.warn(`Puppeteer COA render failed for order ${ord.id}, using emergency fallback:`, renderErr);
+                } catch (mergeErr) {
+                    console.warn(`Failed to merge rendered COA PDF for order ${ord.id}, using emergency fallback:`, mergeErr);
                 }
             }
 
