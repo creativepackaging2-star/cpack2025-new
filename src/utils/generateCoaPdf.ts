@@ -261,9 +261,10 @@ function escapeCoaHtml(value: string): string {
         .replace(/>/g, '&gt;');
 }
 
-const COA_SHARED_CSS = `
-@import url('https://fonts.googleapis.com/css2?family=Great+Vibes&family=Herr+Von+Muellerhoff&family=Montserrat:ital,wght@0,100..900;1,100..900&display=swap');
+const COA_GOOGLE_FONTS_LINK =
+    'https://fonts.googleapis.com/css2?family=Great+Vibes&family=Herr+Von+Muellerhoff&family=Montserrat:ital,wght@0,100..900;1,100..900&display=swap';
 
+const COA_SHARED_CSS = `
 @page {
     size: A4 portrait;
     margin: 0;
@@ -503,6 +504,7 @@ export function generateCoaHtml(ord: CoaOrderData, companyOrConfig?: string | Co
 <head>
 <meta charset="utf-8">
 <title>${(ord.product_name || 'Order').replace(/[^a-zA-Z0-9]/g, '_')}_COA</title>
+<link rel="stylesheet" href="${COA_GOOGLE_FONTS_LINK}" />
 <style>${COA_SHARED_CSS}</style>
 </head>
 <body>
@@ -517,6 +519,7 @@ function generateMultiCoaHtml(entries: Array<{ ord: CoaOrderData; brand: CoaComp
 <head>
 <meta charset="utf-8">
 <title>Certificates_Of_Analysis</title>
+<link rel="stylesheet" href="${COA_GOOGLE_FONTS_LINK}" />
 <style>${COA_SHARED_CSS}</style>
 </head>
 <body>
@@ -707,14 +710,17 @@ export async function appendCoasToMergedDoc(
                 try {
                     await batchPage.setViewport({ width: 1200, height: 1600 });
                     await batchPage.setContent(generateMultiCoaHtml(entries), {
-                        waitUntil: 'domcontentloaded',
-                        timeout: 10000,
+                        waitUntil: 'networkidle0',
+                        timeout: 15000,
                     });
                     await batchPage.evaluate(async () => {
-                        await Promise.race([
-                            document.fonts.ready,
-                            new Promise((resolve) => setTimeout(resolve, 2500)),
+                        await Promise.allSettled([
+                            document.fonts.load('400 36px "Herr Von Muellerhoff"'),
+                            document.fonts.load('400 13px "Montserrat"'),
+                            document.fonts.load('600 13px "Montserrat"'),
+                            document.fonts.load('700 13px "Montserrat"'),
                         ]);
+                        await document.fonts.ready;
                     });
                     await batchPage.emulateMediaType('print');
                     const batchPdf = Buffer.from(
