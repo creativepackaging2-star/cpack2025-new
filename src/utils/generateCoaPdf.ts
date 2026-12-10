@@ -1,4 +1,5 @@
 import { PDFDocument, PDFFont, rgb, StandardFonts } from 'pdf-lib';
+import type { SupabaseClient } from '@supabase/supabase-js';
 import fs from 'fs';
 import path from 'path';
 import puppeteer, { type Browser } from 'puppeteer-core';
@@ -176,9 +177,9 @@ export function calculateBatchNo(pName: string, cName: string, dDate: string): s
  */
 export async function enrichOrderForCoa<T extends CoaOrderData>(
     ord: T,
-    supabaseClient?: any
+    supabaseClient?: SupabaseClient
 ): Promise<T> {
-    const enriched: any = { ...ord };
+    const enriched: CoaOrderData = { ...ord };
 
     if (enriched.products) {
         const p = enriched.products;
@@ -234,7 +235,7 @@ export async function enrichOrderForCoa<T extends CoaOrderData>(
         enriched.customer_name = 'BDR Pharmaceuticals International Pvt. Ltd.';
     }
 
-    return enriched;
+    return enriched as T;
 }
 
 /** Extracts the request origin so headless Chrome can open the live /orders/[id]/coa route. */
@@ -253,44 +254,14 @@ export function getRequestOrigin(req: Request): string {
     }
 }
 
-/**
- * Generates HTML matching COATemplate.tsx + globals.css (Montserrat + Herr Von Muellerhoff).
- * Used as secondary Chromium content render if live /orders/[id]/coa route cannot be reached.
- */
-export function generateCoaHtml(ord: CoaOrderData, companyOrConfig?: string | CoaCompanyConfig): string {
-    const brand = typeof companyOrConfig === 'object' && companyOrConfig !== null
-        ? companyOrConfig
-        : getCompanyBranding(companyOrConfig || ord.from_our_company || ord.invoice_no);
+function escapeCoaHtml(value: string): string {
+    return value
+        .replace(/&/g, '&amp;')
+        .replace(/</g, '&lt;')
+        .replace(/>/g, '&gt;');
+}
 
-    const logoUri = getBase64DataUri(brand.logo_file);
-    const signUri = getBase64DataUri(brand.sign_file);
-
-    const todayDate = new Date().toLocaleDateString('en-GB');
-    const deliveryDateStr = ord.delivery_date ? new Date(ord.delivery_date).toLocaleDateString('en-GB') : todayDate;
-    const mfgDateStr = ord.delivery_date
-        ? new Date(ord.delivery_date).toLocaleDateString('en-GB')
-        : (ord.order_date ? new Date(ord.order_date).toLocaleDateString('en-GB') : todayDate);
-
-    let batchNo = ord.batch_no || '';
-    if (!batchNo && ord.product_name) {
-        batchNo = calculateBatchNo(ord.product_name, ord.category_name || '', ord.delivery_date || new Date().toISOString());
-    }
-
-    const qty = (ord.qty_delivered || ord.quantity || 0).toLocaleString();
-    const isSplit = Boolean(ord.order_id?.includes('-P') || ord.order_id?.includes('SPLIT-'));
-    const isInsert = (ord.category_name || '').toLowerCase().includes('insert') || (ord.product_name || '').toLowerCase().includes('leaflet');
-    const folding = ord.folding_dim || ord.folding_dimension || '';
-
-    const specValue = ord.specification || ord.specs || '<<[Specification]>>';
-    const constValue = ord.construction || ord.construction_type || 'As per approved specimen';
-    const dimValue = ord.dimension || '';
-
-    return `<!DOCTYPE html>
-<html>
-<head>
-<meta charset="utf-8">
-<title>${(ord.product_name || 'Order').replace(/[^a-zA-Z0-9]/g, '_')}_COA</title>
-<style>
+const COA_SHARED_CSS = `
 @import url('https://fonts.googleapis.com/css2?family=Great+Vibes&family=Herr+Von+Muellerhoff&family=Montserrat:ital,wght@0,100..900;1,100..900&display=swap');
 
 @page {
@@ -314,29 +285,65 @@ body {
 .coa-container {
     width: 210mm;
     min-height: 296mm;
+    max-height: 296.5mm;
+    overflow: hidden;
     margin: 0 auto;
     padding: 15mm;
     background: white;
     display: flex;
     flex-direction: column;
+    page-break-after: always;
+    break-after: page;
+}
+.coa-container:last-child {
+    page-break-after: auto;
+    break-after: auto;
 }
 .font-signature-alt {
     font-family: 'Herr Von Muellerhoff', cursive;
 }
-</style>
-</head>
-<body>
-<div class="coa-container">
+`;
+
+function renderCoaContainerHtml(ord: CoaOrderData, brand: CoaCompanyConfig): string {
+    const logoUri = getBase64DataUri(brand.logo_file);
+    const signUri = getBase64DataUri(brand.sign_file);
+
+    const todayDate = new Date().toLocaleDateString('en-GB');
+    const deliveryDateStr = ord.delivery_date ? new Date(ord.delivery_date).toLocaleDateString('en-GB') : todayDate;
+    const mfgDateStr = ord.delivery_date
+        ? new Date(ord.delivery_date).toLocaleDateString('en-GB')
+        : (ord.order_date ? new Date(ord.order_date).toLocaleDateString('en-GB') : todayDate);
+
+    let batchNo = ord.batch_no || '';
+    if (!batchNo && ord.product_name) {
+        batchNo = calculateBatchNo(ord.product_name, ord.category_name || '', ord.delivery_date || new Date().toISOString());
+    }
+
+    const qty = (ord.qty_delivered || ord.quantity || 0).toLocaleString();
+    const isSplit = Boolean(ord.order_id?.includes('-P') || ord.order_id?.includes('SPLIT-'));
+    const isInsert = (ord.category_name || '').toLowerCase().includes('insert') || (ord.product_name || '').toLowerCase().includes('leaflet');
+    const folding = ord.folding_dim || ord.folding_dimension || '';
+
+    const specValue = escapeCoaHtml(ord.specification || ord.specs || '<<[Specification]>>');
+    const constValue = escapeCoaHtml(ord.construction || ord.construction_type || 'As per approved specimen');
+    const dimValue = escapeCoaHtml(ord.dimension || '');
+    const custName = escapeCoaHtml(ord.customer_name || 'BDR Pharmaceuticals International Pvt. Ltd.');
+    const delivAddr = escapeCoaHtml(ord.delivery_address || '<<[Delivery Address]>>');
+    const prodName = escapeCoaHtml(ord.product_name || '<<[Product Name]>>');
+    const gsmVal = escapeCoaHtml(ord.gsm_value || '');
+    const foldingEsc = escapeCoaHtml(folding);
+
+    return `<div class="coa-container">
     <!-- Header -->
     <div style="margin-bottom: 2rem; border-bottom: 2px solid #1e293b; padding-bottom: 1rem;">
         <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 0.5rem;">
             <div style="width: ${brand.logo_width};">
-                ${logoUri ? `<img src="${logoUri}" alt="${brand.name}" style="max-width: 100%; height: auto; object-fit: contain;" />` : `<h2 style="font-weight: bold; color: #1e293b;">${brand.name}</h2>`}
+                ${logoUri ? `<img src="${logoUri}" alt="${escapeCoaHtml(brand.name)}" style="max-width: 100%; height: auto; object-fit: contain;" />` : `<h2 style="font-weight: bold; color: #1e293b;">${escapeCoaHtml(brand.name)}</h2>`}
             </div>
         </div>
         <div style="font-size: 11px; font-weight: 500; color: #475569; margin-top: 0.5rem; line-height: 1.4;">
-            <p>${brand.address}</p>
-            <p style="margin-top: 0.25rem;">Email: ${brand.email} | M: ${brand.mobile} | GSTN: ${brand.gstn}</p>
+            <p>${escapeCoaHtml(brand.address)}</p>
+            <p style="margin-top: 0.25rem;">Email: ${escapeCoaHtml(brand.email)} | M: ${escapeCoaHtml(brand.mobile)} | GSTN: ${escapeCoaHtml(brand.gstn)}</p>
         </div>
     </div>
 
@@ -349,11 +356,11 @@ body {
     <div style="margin-bottom: 1.5rem; font-size: 13px; display: flex; flex-direction: column; gap: 0.25rem;">
         <div style="display: flex;">
             <span style="width: 9rem; font-weight: bold; color: #1e293b; flex-shrink: 0;">Customer Name:</span>
-            <span style="font-weight: 600;">${ord.customer_name || 'BDR Pharmaceuticals International Pvt. Ltd.'}</span>
+            <span style="font-weight: 600;">${custName}</span>
         </div>
         <div style="display: flex; align-items: flex-start;">
             <span style="width: 9rem; font-weight: bold; color: #1e293b; flex-shrink: 0;">Address:</span>
-            <span style="flex: 1; white-space: pre-wrap;">${ord.delivery_address || '<<[Delivery Address]>>'}</span>
+            <span style="flex: 1; white-space: pre-wrap;">${delivAddr}</span>
         </div>
     </div>
 
@@ -362,16 +369,16 @@ body {
         <div style="display: grid; grid-template-columns: 1fr 1fr; column-gap: 2rem; row-gap: 0.5rem;">
             <div style="display: flex; border-bottom: 1px solid #e2e8f0; padding-bottom: 0.25rem;">
                 <span style="width: 8rem; font-weight: bold; color: #334155; flex-shrink: 0;">Date :</span>
-                <span>${deliveryDateStr}</span>
+                <span>${escapeCoaHtml(deliveryDateStr)}</span>
             </div>
             <div style="display: flex; border-bottom: 1px solid #e2e8f0; padding-bottom: 0.25rem;">
                 <span style="width: 8rem; font-weight: bold; color: #334155; flex-shrink: 0;">Date of Mfg.:</span>
-                <span>${mfgDateStr}</span>
+                <span>${escapeCoaHtml(mfgDateStr)}</span>
             </div>
 
             <div style="grid-column: span 2 / span 2; display: flex; border-bottom: 1px solid #e2e8f0; padding-bottom: 0.25rem;">
                 <span style="width: 8rem; font-weight: bold; color: #334155; flex-shrink: 0;">Product Name :</span>
-                <span style="font-weight: bold;">${ord.product_name || '<<[Product Name]>>'}</span>
+                <span style="font-weight: bold;">${prodName}</span>
             </div>
 
             <div style="display: flex; border-bottom: 1px solid #e2e8f0; padding-bottom: 0.25rem;">
@@ -383,16 +390,16 @@ body {
             </div>
             <div style="display: flex; border-bottom: 1px solid #e2e8f0; padding-bottom: 0.25rem;">
                 <span style="width: 8rem; font-weight: bold; color: #334155; flex-shrink: 0;">Batch No:</span>
-                <span>${batchNo || '<<[Batch No]>>'}</span>
+                <span>${escapeCoaHtml(batchNo || '<<[Batch No]>>')}</span>
             </div>
 
             <div style="display: flex; border-bottom: 1px solid #e2e8f0; padding-bottom: 0.25rem;">
                 <span style="width: 8rem; font-weight: bold; color: #334155; flex-shrink: 0;">Invoice No:</span>
-                <span>${ord.invoice_no || '<<[Inv no]>>'}</span>
+                <span>${escapeCoaHtml(ord.invoice_no || '<<[Inv no]>>')}</span>
             </div>
             <div style="display: flex; border-bottom: 1px solid #e2e8f0; padding-bottom: 0.25rem;">
                 <span style="width: 8rem; font-weight: bold; color: #334155; flex-shrink: 0;">Artwork Code:</span>
-                <span>${ord.artwork_code || '<<[artwork code]>>'}</span>
+                <span>${escapeCoaHtml(ord.artwork_code || '<<[artwork code]>>')}</span>
             </div>
         </div>
     </div>
@@ -418,10 +425,10 @@ body {
                 <tr>
                     <td style="border: 1px solid #1e293b; padding: 0.5rem; text-align: center;">2</td>
                     <td style="border: 1px solid #1e293b; padding: 0.5rem; font-weight: 500;">GSM</td>
-                    <td style="border: 1px solid #1e293b; padding: 0.5rem;">${ord.gsm_value ? `${ord.gsm_value} +/- 5%` : '<<[gsm]>> +/- 5%'}</td>
+                    <td style="border: 1px solid #1e293b; padding: 0.5rem;">${gsmVal ? `${gsmVal} +/- 5%` : '&lt;&lt;[gsm]&gt;&gt; +/- 5%'}</td>
                     <td style="border: 1px solid #1e293b; padding: 0.5rem; text-align: center;">
                         <span style="font-weight: bold; color: #047857;">OK</span>
-                        ${ord.gsm_value ? `<div style="font-size: 10px; color: #64748b;">${ord.gsm_value}</div>` : ''}
+                        ${gsmVal ? `<div style="font-size: 10px; color: #64748b;">${gsmVal}</div>` : ''}
                     </td>
                 </tr>
                 <tr>
@@ -429,17 +436,17 @@ body {
                     <td style="border: 1px solid #1e293b; padding: 0.5rem; font-weight: 500;">Construction</td>
                     <td style="border: 1px solid #1e293b; padding: 0.5rem;">
                         ${constValue}
-                        ${isInsert && folding ? `<span> (${folding})</span>` : ''}
+                        ${isInsert && foldingEsc ? `<span> (${foldingEsc})</span>` : ''}
                     </td>
                     <td style="border: 1px solid #1e293b; padding: 0.5rem; text-align: center;">
                         <span style="font-weight: bold; color: #047857;">OK</span>
-                        ${isInsert && folding ? `<div style="font-size: 10px; color: #64748b;">(${folding})</div>` : ''}
+                        ${isInsert && foldingEsc ? `<div style="font-size: 10px; color: #64748b;">(${foldingEsc})</div>` : ''}
                     </td>
                 </tr>
                 <tr>
                     <td style="border: 1px solid #1e293b; padding: 0.5rem; text-align: center;">4</td>
                     <td style="border: 1px solid #1e293b; padding: 0.5rem; font-weight: 500;">Dimensions</td>
-                    <td style="border: 1px solid #1e293b; padding: 0.5rem;">${dimValue ? `${dimValue} mm +/-2mm` : '<<[Dimension]>>mm +/-2mm'}</td>
+                    <td style="border: 1px solid #1e293b; padding: 0.5rem;">${dimValue ? `${dimValue} mm +/-2mm` : '&lt;&lt;[Dimension]&gt;&gt;mm +/-2mm'}</td>
                     <td style="border: 1px solid #1e293b; padding: 0.5rem; text-align: center;">
                         <span style="font-weight: bold; color: #047857;">OK</span>
                         ${dimValue ? `<div style="font-size: 10px; color: #64748b;">${dimValue}</div>` : ''}
@@ -469,18 +476,51 @@ body {
         </div>
 
         <div style="text-align: right; font-size: 13px;">
-            <p style="color: #1e40af; font-weight: bold; text-transform: uppercase; letter-spacing: 0.05em; font-size: 0.875rem;">For ${brand.name}</p>
+            <p style="color: #1e40af; font-weight: bold; text-transform: uppercase; letter-spacing: 0.05em; font-size: 0.875rem;">For ${escapeCoaHtml(brand.name)}</p>
             <div style="margin-top: 0.5rem; display: flex; justify-content: flex-end;">
                 <div style="text-align: center; position: relative;">
                     <div style="height: 1.75rem; display: flex; align-items: center; justify-content: center; margin-bottom: 0.25rem;">
-                        ${signUri ? `<img src="${signUri}" alt="${brand.proprietor_label}" style="height: 100%; width: auto; object-fit: contain;" />` : ''}
+                        ${signUri ? `<img src="${signUri}" alt="${escapeCoaHtml(brand.proprietor_label)}" style="height: 100%; width: auto; object-fit: contain;" />` : ''}
                     </div>
-                    <p style="color: #1e40af; font-weight: bold; font-size: 11px; text-transform: uppercase; border-top: 1px solid #cbd5e1; padding-top: 0.25rem; display: inline-block; padding-left: 1rem; padding-right: 1rem;">${brand.proprietor_label}</p>
+                    <p style="color: #1e40af; font-weight: bold; font-size: 11px; text-transform: uppercase; border-top: 1px solid #cbd5e1; padding-top: 0.25rem; display: inline-block; padding-left: 1rem; padding-right: 1rem;">${escapeCoaHtml(brand.proprietor_label)}</p>
                 </div>
             </div>
         </div>
     </div>
-</div>
+</div>`;
+}
+
+/**
+ * Generates HTML matching COATemplate.tsx + globals.css (Montserrat + Herr Von Muellerhoff).
+ */
+export function generateCoaHtml(ord: CoaOrderData, companyOrConfig?: string | CoaCompanyConfig): string {
+    const brand = typeof companyOrConfig === 'object' && companyOrConfig !== null
+        ? companyOrConfig
+        : getCompanyBranding(companyOrConfig || ord.from_our_company || ord.invoice_no);
+
+    return `<!DOCTYPE html>
+<html>
+<head>
+<meta charset="utf-8">
+<title>${(ord.product_name || 'Order').replace(/[^a-zA-Z0-9]/g, '_')}_COA</title>
+<style>${COA_SHARED_CSS}</style>
+</head>
+<body>
+${renderCoaContainerHtml(ord, brand)}
+</body>
+</html>`;
+}
+
+function generateMultiCoaHtml(entries: Array<{ ord: CoaOrderData; brand: CoaCompanyConfig }>): string {
+    return `<!DOCTYPE html>
+<html>
+<head>
+<meta charset="utf-8">
+<title>Certificates_Of_Analysis</title>
+<style>${COA_SHARED_CSS}</style>
+</head>
+<body>
+${entries.map(({ ord, brand }) => renderCoaContainerHtml(ord, brand)).join('\n')}
 </body>
 </html>`;
 }
@@ -627,7 +667,7 @@ export interface AppendCoasOptions {
     companyOrConfig?: string | CoaCompanyConfig;
     baseUrl?: string;
     cookieHeader?: string;
-    supabaseClient?: any;
+    supabaseClient?: SupabaseClient;
 }
 
 /**
@@ -653,6 +693,54 @@ export async function appendCoasToMergedDoc(
     }
 
     try {
+        // Fast single-pass Chromium batch render: avoids N network round-trips & shares embedded fonts
+        if (browser) {
+            try {
+                const entries = enrichedOrders.map((ord) => ({
+                    ord,
+                    brand:
+                        typeof options.companyOrConfig === 'object' && options.companyOrConfig !== null
+                            ? options.companyOrConfig
+                            : getCompanyBranding(options.companyOrConfig || ord.from_our_company || ord.invoice_no),
+                }));
+                const batchPage = await browser.newPage();
+                try {
+                    await batchPage.setViewport({ width: 1200, height: 1600 });
+                    await batchPage.setContent(generateMultiCoaHtml(entries), {
+                        waitUntil: 'domcontentloaded',
+                        timeout: 10000,
+                    });
+                    await batchPage.evaluate(async () => {
+                        await Promise.race([
+                            document.fonts.ready,
+                            new Promise((resolve) => setTimeout(resolve, 2500)),
+                        ]);
+                    });
+                    await batchPage.emulateMediaType('print');
+                    const batchPdf = Buffer.from(
+                        await batchPage.pdf({
+                            format: 'A4',
+                            printBackground: true,
+                            margin: { top: '0mm', right: '0mm', bottom: '0mm', left: '0mm' },
+                        })
+                    );
+                    const coaDoc = await PDFDocument.load(batchPdf);
+                    if (coaDoc.getPageCount() === enrichedOrders.length) {
+                        const copied = await mergedDoc.copyPages(coaDoc, coaDoc.getPageIndices());
+                        copied.forEach((p) => mergedDoc.addPage(p));
+                        return;
+                    }
+                    console.warn(
+                        `Batch COA page count (${coaDoc.getPageCount()}) differed from orders (${enrichedOrders.length}), falling back to per-order render.`
+                    );
+                } finally {
+                    await batchPage.close().catch(() => {});
+                }
+            } catch (batchErr) {
+                console.warn('Batch COA Chromium render failed, falling back to per-order render:', batchErr);
+            }
+        }
+
         for (const ord of enrichedOrders) {
             const brand =
                 typeof options.companyOrConfig === 'object' && options.companyOrConfig !== null

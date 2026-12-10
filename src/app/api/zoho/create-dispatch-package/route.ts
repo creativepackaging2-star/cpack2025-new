@@ -276,25 +276,27 @@ export async function POST(req: NextRequest) {
             }
         }
 
-        // 2. Update orders in Supabase: delivery_date defaults to invoice date, batch_no autofills as per system formula, invoice_no filled
+        // 2. Update all selected orders in Supabase in parallel
         const invoiceDateIso = formatDateForZoho('');
-        for (const ord of orders) {
-            const finalDelivDate = ord.delivery_date || invoiceDateIso;
-            const finalBatchNo = ord.batch_no || calculateBatchNo(ord.product_name, ord.category_name || '', finalDelivDate);
-            ord.invoice_no = finalInvoiceNumber;
-            ord.delivery_date = finalDelivDate;
-            ord.batch_no = finalBatchNo;
+        await Promise.all(
+            orders.map((ord) => {
+                const finalDelivDate = ord.delivery_date || invoiceDateIso;
+                const finalBatchNo = ord.batch_no || calculateBatchNo(ord.product_name, ord.category_name || '', finalDelivDate);
+                ord.invoice_no = finalInvoiceNumber;
+                ord.delivery_date = finalDelivDate;
+                ord.batch_no = finalBatchNo;
 
-            await supabase
-                .from('orders')
-                .update({
-                    invoice_no: finalInvoiceNumber,
-                    delivery_date: finalDelivDate,
-                    batch_no: finalBatchNo,
-                    status: 'Complete'
-                })
-                .eq('id', ord.id);
-        }
+                return supabase
+                    .from('orders')
+                    .update({
+                        invoice_no: finalInvoiceNumber,
+                        delivery_date: finalDelivDate,
+                        batch_no: finalBatchNo,
+                        status: 'Complete'
+                    })
+                    .eq('id', ord.id);
+            })
+        );
 
         if (!isEnterprise && zohoInvoiceId) {
             const mappedItems: ZohoSyncedLineMap[] = orders.map((ord, idx) => {
@@ -324,12 +326,13 @@ export async function POST(req: NextRequest) {
         // 3. Build Unified 3-Copy Invoices + Client COAs Package
         const mergedDoc = await PDFDocument.create();
 
-        // Add 3 identical copies of the official Zoho invoice
+        // Add 3 identical copies of the official Zoho invoice (supporting multi-page invoices)
         if (officialInvoicePdfBuffer) {
             const zohoDoc = await PDFDocument.load(officialInvoicePdfBuffer);
+            const zohoPageIndices = zohoDoc.getPageIndices();
             for (let copy = 1; copy <= 3; copy++) {
-                const [copiedPage] = await mergedDoc.copyPages(zohoDoc, [0]);
-                mergedDoc.addPage(copiedPage);
+                const copiedPages = await mergedDoc.copyPages(zohoDoc, zohoPageIndices);
+                copiedPages.forEach((p) => mergedDoc.addPage(p));
             }
         }
 
@@ -345,9 +348,10 @@ export async function POST(req: NextRequest) {
             supabaseClient: supabase,
         });
 
-        // Save unified PDF completely in memory
+        // Save unified PDF completely in memory (stay well below Vercel's 4.5 MB JSON payload limit)
         const finalPdfBytes = await mergedDoc.save();
-        const finalPdfBase64 = `data:application/pdf;base64,${Buffer.from(finalPdfBytes).toString('base64')}`;
+        const encodedBase64 = `data:application/pdf;base64,${Buffer.from(finalPdfBytes).toString('base64')}`;
+        const finalPdfBase64 = encodedBase64.length <= 3_800_000 ? encodedBase64 : undefined;
         const publicFileName = `Dispatch_Documents_${finalInvoiceNumber.trim()}.pdf`;
         const apiDownloadUrl = `/api/invoices/download?invoiceNumber=${encodeURIComponent(finalInvoiceNumber.trim())}`;
 
@@ -376,7 +380,7 @@ export async function POST(req: NextRequest) {
             invoiceId: zohoInvoiceId,
             invoiceUrl: invoiceViewUrl,
             downloadUrl: apiDownloadUrl,
-            pdfBase64: finalPdfBase64,
+            ...(finalPdfBase64 ? { pdfBase64: finalPdfBase64 } : {}),
             invoice: {
                 invoice_number: finalInvoiceNumber,
                 date: new Date().toISOString().slice(0, 10),

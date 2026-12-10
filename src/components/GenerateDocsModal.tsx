@@ -364,9 +364,24 @@ export default function GenerateDocsModal({ isOpen, onClose }: GenerateDocsModal
                 }),
             });
 
-            const data = await res.json();
-            if (!res.ok || !data.success) {
-                throw new Error(data.error || 'Failed to create invoice & dispatch package.');
+            const rawText = await res.text();
+            let data: {
+                success?: boolean;
+                error?: string;
+                invoiceNumber: string;
+                downloadUrl: string;
+                pdfBase64?: string;
+                invoiceUrl?: string;
+                invoice?: Record<string, unknown>;
+                orderIds?: number[];
+            } | null = null;
+            try {
+                data = rawText ? JSON.parse(rawText) : null;
+            } catch {
+                data = null;
+            }
+            if (!res.ok || !data?.success) {
+                throw new Error(data?.error || (res.ok ? 'Invalid response from dispatch generator.' : `Server error (${res.status}) while generating dispatch package.`));
             }
 
             // Automatically trigger browser download of unified PDF (supports in-memory base64 & URL)
@@ -382,12 +397,18 @@ export default function GenerateDocsModal({ isOpen, onClose }: GenerateDocsModal
 
             setGeneratedResult(data);
             setSelectedIds([]);
-            await fetchCandidateOrders();
-        } catch (err: any) {
+        } catch (err: unknown) {
             console.error('Error creating dispatch package:', err);
-            setGenerationError(err.message || 'An unexpected error occurred while generating documents.');
+            const rawMsg = err instanceof Error ? err.message : '';
+            setGenerationError(
+                rawMsg === 'Failed to fetch'
+                    ? 'Connection timed out while compiling the dispatch PDF. Please check Sales Invoices before retrying—the Zoho invoice may already have been created.'
+                    : (rawMsg || 'An unexpected error occurred while generating documents.')
+            );
         } finally {
             setIsGeneratingPackage(false);
+            // Always refresh order list so any newly invoiced orders are immediately locked/removed
+            fetchCandidateOrders().catch(() => {});
         }
     };
 

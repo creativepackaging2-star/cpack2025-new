@@ -274,8 +274,26 @@ export async function saveZohoSyncSnapshot(
     try {
         let targetRowId = existingRowId || snap.rowId;
         if (!targetRowId) {
-            const existingAll = await listZohoSyncSnapshots();
-            targetRowId = existingAll.get(snap.invoiceNumber)?.rowId;
+            const safeInv = snap.invoiceNumber.replace(/[%_\\"]/g, '');
+            const { data: matchRows } = await supabase
+                .from('paper_transactions')
+                .select('id, notes')
+                .eq('tx_type', SYNC_META_TX_TYPE)
+                .eq('reference', SYNC_META_REFERENCE)
+                .ilike('notes', `%"invoiceNumber":"${safeInv}"%`)
+                .order('created_at', { ascending: false })
+                .limit(3);
+            for (const row of matchRows || []) {
+                try {
+                    const parsed = JSON.parse(row.notes) as ZohoInvoiceSyncSnapshot;
+                    if (parsed?.invoiceNumber === snap.invoiceNumber) {
+                        targetRowId = String(row.id);
+                        break;
+                    }
+                } catch {
+                    // Skip malformed row
+                }
+            }
         }
 
         const payload: ZohoInvoiceSyncSnapshot = {
