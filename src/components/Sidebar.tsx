@@ -15,7 +15,6 @@ const navigation = [
     { name: 'Orders', href: '/orders', icon: ShoppingCart, iconColor: '#5999AF' },
     { name: 'Sales Invoices', href: '/invoices', icon: FileText, iconColor: '#FD9B6C' },
     { name: 'Purchases', href: '/purchases', icon: ShoppingBag, iconColor: '#036989' },
-    { name: 'Production', href: '/production', icon: LayoutDashboard, iconColor: '#11395D' },
     { name: 'Quotations', href: '/quotations', icon: FileText, iconColor: '#DA3D27' },
     { name: 'Inventory', href: '/inventory', icon: ClipboardList, iconColor: '#718A9E' },
     { name: 'To-Do', href: '/todos', icon: CheckSquare, iconColor: '#14804A' },
