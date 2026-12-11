@@ -2,35 +2,48 @@
 
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import {
+    CARTON_SECTION_META,
+    CartonChecklistCapabilities,
+    CartonOrderRecord,
+    CartonSectionKey,
     CartonStepRow,
+    CompletedCartonTaskHistoryItem,
     HydratedCartonOrder,
     computeOrderChecklistSummary,
-    getStepStatus,
+    evaluateCartonCapabilities,
+    extractStepVendor,
+    isTerminalCartonStep,
+    resolveProcessDisplayStatus,
 } from '@/utils/cartonTodoWorkflow';
-import { CartonOrderCard } from './CartonOrderCard';
-import { CartonLookups, StepPatchFn } from './CartonChecklistSections';
+import {
+    CartonProcessTables,
+    ProcessTaskRowItem,
+} from './CartonProcessTables';
+import { CartonProductCompactView } from './CartonProductCompactView';
+import { CartonDoneHistoryTable } from './CartonDoneHistoryTable';
+import {
+    CartonLookups,
+    CartonTaskActionModal,
+    StepPatchFn,
+} from './CartonTaskActionModal';
 import {
     AlertCircle,
-    Calendar,
     CheckCircle2,
-    ChevronsDownUp,
-    ChevronsUpDown,
-    Clock,
-    Layers,
+    LayoutGrid,
+    ListChecks,
     Loader2,
     RefreshCw,
     Search,
 } from 'lucide-react';
 
-type StatusFilter =
-    | 'ALL'
-    | 'PENDING'
-    | 'IN PROGRESS'
-    | 'WAITING FOR APPROVAL'
-    | 'COMPLETED';
+type ViewMode = 'PROCESS' | 'PRODUCT';
+type TabMode = 'PENDING' | 'DONE';
 
 export function CartonTodoDashboard() {
     const [orders, setOrders] = useState<HydratedCartonOrder[]>([]);
+    const [completedHistory, setCompletedHistory] = useState<
+        CompletedCartonTaskHistoryItem[]
+    >([]);
     const [lookups, setLookups] = useState<CartonLookups>({
         printers: [],
         paperVendors: [],
@@ -38,10 +51,20 @@ export function CartonTodoDashboard() {
     });
     const [loading, setLoading] = useState(true);
     const [error, setError] = useState<string | null>(null);
+
+    // Default: PROCESS-WISE view + PENDING tab
+    const [viewMode, setViewMode] = useState<ViewMode>('PROCESS');
+    const [statusTab, setStatusTab] = useState<TabMode>('PENDING');
+    const [processFilter, setProcessFilter] = useState<'ALL' | CartonSectionKey>('ALL');
+    const [stageFilter, setStageFilter] = useState<string>('ALL');
     const [searchQuery, setSearchQuery] = useState('');
-    const [statusFilter, setStatusFilter] = useState<StatusFilter>('ALL');
-    const [expandedIds, setExpandedIds] = useState<Set<number>>(new Set());
+
     const [savingStepId, setSavingStepId] = useState<number | null>(null);
+    const [modalTarget, setModalTarget] = useState<{
+        order: CartonOrderRecord;
+        capabilities: CartonChecklistCapabilities;
+        step: CartonStepRow;
+    } | null>(null);
 
     const fetchCartonTodos = useCallback(async () => {
         setLoading(true);
@@ -50,18 +73,16 @@ export function CartonTodoDashboard() {
             const res = await fetch('/api/todos/carton', { cache: 'no-store' });
             const payload = await res.json();
             if (!res.ok) {
-                throw new Error(payload?.error || 'Failed to load Carton checklists');
+                throw new Error(payload?.error || 'Failed to load Carton tasks');
             }
-            const loadedOrders: HydratedCartonOrder[] = payload.orders || [];
-            setOrders(loadedOrders);
+            setOrders(payload.orders || []);
+            setCompletedHistory(payload.completedHistory || []);
             setLookups(
                 payload.lookups || { printers: [], paperVendors: [], warehouses: [] }
             );
         } catch (err: unknown) {
             setError(
-                err instanceof Error
-                    ? err.message
-                    : 'Error loading Carton To-Do checklist'
+                err instanceof Error ? err.message : 'Error loading Carton To-Do tasks'
             );
         } finally {
             setLoading(false);
@@ -73,7 +94,7 @@ export function CartonTodoDashboard() {
     }, [fetchCartonTodos]);
 
     const handlePatchStep: StepPatchFn = useCallback(
-        async (step: CartonStepRow, patchMeta, options) => {
+        async (step, patchMeta, options) => {
             setSavingStepId(step.id);
             setError(null);
             try {
@@ -85,87 +106,171 @@ export function CartonTodoDashboard() {
                         orderId: step.order_id,
                         taskKey: step.task_key,
                         patchMeta,
-                        replaceMeta: options?.replaceMeta ? patchMeta : undefined,
                         done: options?.done,
                     }),
                 });
                 const payload = await res.json();
                 if (!res.ok) {
-                    throw new Error(payload?.error || 'Failed to save checklist step');
+                    throw new Error(payload?.error || 'Failed to update task');
                 }
                 const updatedStep: CartonStepRow = payload.step;
 
+                // Update open orders list and sync modal if still open
+                let matchedOrder: HydratedCartonOrder | undefined;
                 setOrders((prev) =>
                     prev.map((item) => {
                         if (item.order.id !== updatedStep.order_id) return item;
                         const nextSteps = item.steps.map((s) =>
                             s.id === updatedStep.id ? updatedStep : s
                         );
-                        return {
+                        const nextItem = {
                             ...item,
                             steps: nextSteps,
                             summary: computeOrderChecklistSummary(nextSteps),
                         };
+                        matchedOrder = nextItem;
+                        return nextItem;
                     })
                 );
-            } catch (err: unknown) {
-                setError(
-                    err instanceof Error ? err.message : 'Failed to save changes'
+
+                setModalTarget((prev) =>
+                    prev && prev.step.id === updatedStep.id
+                        ? { ...prev, step: updatedStep }
+                        : prev
                 );
+
+                // Update completedHistory in real-time so task moves immediately between PENDING <-> DONE
+                setCompletedHistory((prev) => {
+                    const isNowDone = isTerminalCartonStep(updatedStep);
+                    const filtered = prev.filter((h) => h.step.id !== updatedStep.id);
+                    if (!isNowDone) return filtered;
+
+                    const orderRecord =
+                        matchedOrder?.order ||
+                        prev.find((h) => h.step.id === updatedStep.id)?.order ||
+                        orders.find((o) => o.order.id === updatedStep.order_id)?.order;
+                    if (!orderRecord) return filtered;
+
+                    const def = CARTON_SECTION_META[updatedStep.task_key];
+                    const m = updatedStep.meta || {};
+                    const newHist: CompletedCartonTaskHistoryItem = {
+                        step: updatedStep,
+                        order: orderRecord,
+                        processLabel: def?.title || updatedStep.label,
+                        completionStatus: resolveProcessDisplayStatus(updatedStep),
+                        vendor: extractStepVendor(updatedStep, orderRecord),
+                        completionDate:
+                            m.completedAt ||
+                            m.receivedAt ||
+                            m.transfer?.completedAt ||
+                            m.savedAt ||
+                            updatedStep.updated_at ||
+                            new Date().toISOString(),
+                    };
+                    return [newHist, ...filtered];
+                });
+
+                return true;
+            } catch (err: unknown) {
+                setError(err instanceof Error ? err.message : 'Failed to save changes');
+                return false;
             } finally {
                 setSavingStepId(null);
             }
         },
-        []
+        [orders]
     );
 
-    const kpis = useMemo(() => {
-        let totalPending = 0;
-        let totalCompleted = 0;
-        let waitingApproval = 0;
-        let scheduledCount = 0;
-
-        orders.forEach((o) => {
-            totalPending += o.summary.pendingCount;
-            totalCompleted += o.summary.completedCount;
-            if (o.summary.scheduledDate) scheduledCount++;
-            if (
-                o.steps.some((s) => getStepStatus(s) === 'WAITING FOR APPROVAL')
-            ) {
-                waitingApproval++;
-            }
+    // Flatten pending tasks across all open Carton orders for Process-Wise View
+    const allPendingRows = useMemo<ProcessTaskRowItem[]>(() => {
+        const list: ProcessTaskRowItem[] = [];
+        orders.forEach((hydrated) => {
+            hydrated.steps.forEach((step) => {
+                if (!isTerminalCartonStep(step)) {
+                    list.push({
+                        order: hydrated.order,
+                        capabilities: hydrated.capabilities,
+                        step,
+                        displayStatus: resolveProcessDisplayStatus(step),
+                    });
+                }
+            });
         });
-
-        return {
-            openOrderCount: orders.length,
-            totalPending,
-            totalCompleted,
-            waitingApproval,
-            scheduledCount,
-        };
+        return list;
     }, [orders]);
 
-    const filteredOrders = useMemo(() => {
-        return orders.filter((item) => {
-            if (statusFilter !== 'ALL') {
-                if (statusFilter === 'WAITING FOR APPROVAL') {
-                    const hasWait = item.steps.some(
-                        (s) => getStepStatus(s) === 'WAITING FOR APPROVAL'
-                    );
-                    if (!hasWait) return false;
-                } else if (item.summary.overallStatus !== statusFilter) {
-                    return false;
-                }
-            }
+    const availableStages = useMemo(() => {
+        const set = new Set<string>();
+        allPendingRows.forEach((r) => set.add(r.displayStatus));
+        return Array.from(set).sort();
+    }, [allPendingRows]);
 
-            if (searchQuery.trim()) {
-                const q = searchQuery.trim().toLowerCase();
+    const filteredPendingByProcess = useMemo(() => {
+        const map = new Map<CartonSectionKey, ProcessTaskRowItem[]>();
+        const q = searchQuery.trim().toLowerCase();
+
+        allPendingRows.forEach((item) => {
+            if (processFilter !== 'ALL' && item.step.task_key !== processFilter) return;
+            if (stageFilter !== 'ALL' && item.displayStatus !== stageFilter) return;
+            if (q) {
+                const vendor = extractStepVendor(item.step, item.order);
+                const hay = [
+                    item.order.product_name,
+                    item.order.order_id,
+                    item.order.customer_name,
+                    vendor,
+                    item.displayStatus,
+                    CARTON_SECTION_META[item.step.task_key]?.title,
+                ]
+                    .filter(Boolean)
+                    .join(' ')
+                    .toLowerCase();
+                if (!hay.includes(q)) return;
+            }
+            const arr = map.get(item.step.task_key) || [];
+            arr.push(item);
+            map.set(item.step.task_key, arr);
+        });
+
+        return map;
+    }, [allPendingRows, processFilter, stageFilter, searchQuery]);
+
+    const filteredProductOrders = useMemo(() => {
+        const q = searchQuery.trim().toLowerCase();
+        return orders.filter((item) => {
+            if (q) {
                 const hay = [
                     item.order.product_name,
                     item.order.order_id,
                     item.order.customer_name,
                     item.order.printer_name,
-                    item.capabilities.resolvedInk,
+                ]
+                    .filter(Boolean)
+                    .join(' ')
+                    .toLowerCase();
+                if (!hay.includes(q)) return false;
+            }
+            if (processFilter !== 'ALL') {
+                const hasProc = item.steps.some((s) => s.task_key === processFilter);
+                if (!hasProc) return false;
+            }
+            return true;
+        });
+    }, [orders, searchQuery, processFilter]);
+
+    const filteredDoneHistory = useMemo(() => {
+        const q = searchQuery.trim().toLowerCase();
+        return completedHistory.filter((item) => {
+            if (processFilter !== 'ALL' && item.step.task_key !== processFilter) return false;
+            if (stageFilter !== 'ALL' && item.completionStatus !== stageFilter) return false;
+            if (q) {
+                const hay = [
+                    item.order.product_name,
+                    item.order.order_id,
+                    item.order.customer_name,
+                    item.processLabel,
+                    item.completionStatus,
+                    item.vendor,
                 ]
                     .filter(Boolean)
                     .join(' ')
@@ -174,141 +279,127 @@ export function CartonTodoDashboard() {
             }
             return true;
         });
-    }, [orders, statusFilter, searchQuery]);
-
-    const toggleExpand = (orderId: number) => {
-        setExpandedIds((prev) => {
-            const next = new Set(prev);
-            if (next.has(orderId)) next.delete(orderId);
-            else next.add(orderId);
-            return next;
-        });
-    };
-
-    const allFilteredExpanded =
-        filteredOrders.length > 0 &&
-        filteredOrders.every((o) => expandedIds.has(o.order.id));
-
-    const handleToggleAll = () => {
-        if (allFilteredExpanded) {
-            setExpandedIds(new Set());
-        } else {
-            setExpandedIds(new Set(filteredOrders.map((o) => o.order.id)));
-        }
-    };
+    }, [completedHistory, processFilter, stageFilter, searchQuery]);
 
     return (
-        <div className="space-y-4">
-            {/* KPI Dashboard Strip */}
-            <div className="grid grid-cols-2 md:grid-cols-4 gap-3">
-                <div className="rounded-2xl border border-[#E2E8F0] bg-white px-4 py-3 shadow-xs">
-                    <div className="flex items-center justify-between text-[11px] font-bold uppercase tracking-wider text-[#718A9E]">
-                        <span>Open Carton Orders</span>
-                        <Layers className="w-4 h-4 text-[#036989]" />
-                    </div>
-                    <p className="mt-1 text-2xl font-extrabold tabular-nums text-[#11253E]">
-                        {kpis.openOrderCount}
-                    </p>
-                </div>
-
-                <div className="rounded-2xl border border-[#E2E8F0] bg-white px-4 py-3 shadow-xs">
-                    <div className="flex items-center justify-between text-[11px] font-bold uppercase tracking-wider text-[#718A9E]">
-                        <span>Pending Tasks</span>
-                        <Clock className="w-4 h-4 text-[#8D2F18]" />
-                    </div>
-                    <p className="mt-1 text-2xl font-extrabold tabular-nums text-[#8D2F18]">
-                        {kpis.totalPending}
-                    </p>
-                </div>
-
-                <div className="rounded-2xl border border-[#E2E8F0] bg-white px-4 py-3 shadow-xs">
-                    <div className="flex items-center justify-between text-[11px] font-bold uppercase tracking-wider text-[#718A9E]">
-                        <span>Completed Tasks</span>
-                        <CheckCircle2 className="w-4 h-4 text-[#14804A]" />
-                    </div>
-                    <p className="mt-1 text-2xl font-extrabold tabular-nums text-[#14804A]">
-                        {kpis.totalCompleted}
-                    </p>
-                </div>
-
-                <div className="rounded-2xl border border-[#E2E8F0] bg-white px-4 py-3 shadow-xs">
-                    <div className="flex items-center justify-between text-[11px] font-bold uppercase tracking-wider text-[#718A9E]">
-                        <span>Printing Scheduled</span>
-                        <Calendar className="w-4 h-4 text-[#036989]" />
-                    </div>
-                    <p className="mt-1 text-2xl font-extrabold tabular-nums text-[#036989]">
-                        {kpis.scheduledCount}{' '}
-                        <span className="text-xs font-bold text-[#718A9E]">
-                            / {kpis.openOrderCount}
-                        </span>
-                    </p>
-                </div>
-            </div>
-
-            {/* Filter & Search Toolbar */}
-            <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-[#E2E8F0] bg-white p-3.5 shadow-xs">
-                <div className="flex flex-wrap items-center gap-1 bg-[#F4F6F9] p-1 rounded-xl">
-                    {(
-                        [
-                            'ALL',
-                            'PENDING',
-                            'IN PROGRESS',
-                            'WAITING FOR APPROVAL',
-                            'COMPLETED',
-                        ] as StatusFilter[]
-                    ).map((st) => (
+        <div className="space-y-3">
+            {/* Compact Top Control Bar: View Toggle + Pending/Done Tabs + Search + Process/Status Filters */}
+            <div className="rounded-xl border border-[#E2E8F0] bg-white p-2.5 shadow-xs flex flex-wrap items-center justify-between gap-2.5">
+                {/* Left: View Options & Pending/Done Tabs */}
+                <div className="flex flex-wrap items-center gap-2">
+                    {/* A. Process-Wise (Default) | B. Product-Wise */}
+                    <div className="inline-flex items-center gap-1 rounded-lg bg-[#F4F6F9] p-1 border border-[#E2E8F0]">
                         <button
-                            key={st}
                             type="button"
-                            onClick={() => setStatusFilter(st)}
-                            className={`px-3 py-1.5 rounded-lg text-[11px] font-bold transition-colors cursor-pointer ${
-                                statusFilter === st
+                            onClick={() => setViewMode('PROCESS')}
+                            className={`inline-flex items-center gap-1.5 px-3 py-1 rounded-md text-xs font-extrabold transition-colors cursor-pointer ${
+                                viewMode === 'PROCESS'
+                                    ? 'bg-[#036989] text-white shadow-xs'
+                                    : 'text-[#3B556E] hover:text-[#11253E]'
+                            }`}
+                        >
+                            <ListChecks className="w-3.5 h-3.5" />
+                            <span>Process-Wise</span>
+                        </button>
+                        <button
+                            type="button"
+                            onClick={() => setViewMode('PRODUCT')}
+                            className={`inline-flex items-center gap-1.5 px-3 py-1 rounded-md text-xs font-extrabold transition-colors cursor-pointer ${
+                                viewMode === 'PRODUCT'
+                                    ? 'bg-[#036989] text-white shadow-xs'
+                                    : 'text-[#3B556E] hover:text-[#11253E]'
+                            }`}
+                        >
+                            <LayoutGrid className="w-3.5 h-3.5" />
+                            <span>Product-Wise</span>
+                        </button>
+                    </div>
+
+                    {/* Pending | Done Tabs */}
+                    <div className="inline-flex items-center gap-1 rounded-lg bg-[#F4F6F9] p-1 border border-[#E2E8F0]">
+                        <button
+                            type="button"
+                            onClick={() => {
+                                setStatusTab('PENDING');
+                                setStageFilter('ALL');
+                            }}
+                            className={`px-3 py-1 rounded-md text-xs font-extrabold transition-colors cursor-pointer ${
+                                statusTab === 'PENDING'
                                     ? 'bg-[#11253E] text-white shadow-xs'
                                     : 'text-[#3B556E] hover:text-[#11253E]'
                             }`}
                         >
-                            {st}
+                            PENDING ({allPendingRows.length})
                         </button>
-                    ))}
+                        <button
+                            type="button"
+                            onClick={() => {
+                                setStatusTab('DONE');
+                                setStageFilter('ALL');
+                            }}
+                            className={`inline-flex items-center gap-1 px-3 py-1 rounded-md text-xs font-extrabold transition-colors cursor-pointer ${
+                                statusTab === 'DONE'
+                                    ? 'bg-[#14804A] text-white shadow-xs'
+                                    : 'text-[#3B556E] hover:text-[#11253E]'
+                            }`}
+                        >
+                            <CheckCircle2 className="w-3.5 h-3.5" />
+                            <span>DONE ({completedHistory.length})</span>
+                        </button>
+                    </div>
                 </div>
 
-                <div className="flex flex-wrap items-center gap-2 flex-1 justify-end min-w-[240px]">
-                    <div className="relative flex-1 max-w-xs">
-                        <Search className="w-3.5 h-3.5 text-[#718A9E] absolute left-3 top-1/2 -translate-y-1/2" />
+                {/* Right: Search, Process Filter, Stage Filter, Sync */}
+                <div className="flex flex-wrap items-center gap-2 flex-1 justify-end min-w-[260px]">
+                    <select
+                        aria-label="Filter by process"
+                        value={processFilter}
+                        onChange={(e) =>
+                            setProcessFilter(e.target.value as 'ALL' | CartonSectionKey)
+                        }
+                        className="h-[34px] rounded-lg border border-[#E2E8F0] bg-[#F8FAFC] px-2.5 text-xs font-bold text-[#11253E] focus:border-[#036989] focus:outline-none"
+                    >
+                        <option value="ALL">All Processes</option>
+                        {Object.entries(CARTON_SECTION_META).map(([key, def]) => (
+                            <option key={key} value={key}>
+                                {def.title}
+                            </option>
+                        ))}
+                    </select>
+
+                    {statusTab === 'PENDING' && viewMode === 'PROCESS' && (
+                        <select
+                            aria-label="Filter by stage"
+                            value={stageFilter}
+                            onChange={(e) => setStageFilter(e.target.value)}
+                            className="h-[34px] rounded-lg border border-[#E2E8F0] bg-[#F8FAFC] px-2.5 text-xs font-bold text-[#11253E] focus:border-[#036989] focus:outline-none"
+                        >
+                            <option value="ALL">All Statuses</option>
+                            {availableStages.map((st) => (
+                                <option key={st} value={st}>
+                                    {st}
+                                </option>
+                            ))}
+                        </select>
+                    )}
+
+                    <div className="relative flex-1 max-w-[230px]">
+                        <Search className="w-3.5 h-3.5 text-[#718A9E] absolute left-2.5 top-1/2 -translate-y-1/2" />
                         <input
                             type="text"
                             value={searchQuery}
                             onChange={(e) => setSearchQuery(e.target.value)}
-                            placeholder="Search product, order, customer..."
-                            className="w-full min-h-[38px] pl-8 pr-3 py-1.5 rounded-xl border border-[#E2E8F0] bg-[#F8FAFC] text-xs font-medium text-[#11253E] focus:bg-white focus:border-[#036989] focus:outline-none"
+                            placeholder="Search product, order, vendor..."
+                            className="w-full h-[34px] pl-8 pr-2.5 rounded-lg border border-[#E2E8F0] bg-[#F8FAFC] text-xs font-medium text-[#11253E] focus:bg-white focus:border-[#036989] focus:outline-none"
                         />
                     </div>
 
                     <button
                         type="button"
-                        onClick={handleToggleAll}
-                        disabled={filteredOrders.length === 0}
-                        className="min-h-[38px] inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl border border-[#E2E8F0] bg-white text-xs font-bold text-[#3B556E] hover:text-[#11253E] hover:bg-[#F4F6F9] cursor-pointer disabled:opacity-40"
-                    >
-                        {allFilteredExpanded ? (
-                            <>
-                                <ChevronsDownUp className="w-3.5 h-3.5" />
-                                <span>Collapse All</span>
-                            </>
-                        ) : (
-                            <>
-                                <ChevronsUpDown className="w-3.5 h-3.5" />
-                                <span>Expand All</span>
-                            </>
-                        )}
-                    </button>
-
-                    <button
-                        type="button"
                         onClick={fetchCartonTodos}
                         disabled={loading}
-                        className="min-h-[38px] inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl border border-[#E2E8F0] bg-white text-xs font-bold text-[#036989] hover:bg-[#E4F3F7] cursor-pointer"
-                        title="Sync & refresh open Carton checklists"
+                        className="h-[34px] inline-flex items-center gap-1 px-2.5 rounded-lg border border-[#E2E8F0] bg-white text-xs font-bold text-[#036989] hover:bg-[#E4F3F7] cursor-pointer"
+                        title="Sync open Carton orders"
                     >
                         <RefreshCw
                             className={`w-3.5 h-3.5 ${loading ? 'animate-spin' : ''}`}
@@ -319,46 +410,67 @@ export function CartonTodoDashboard() {
             </div>
 
             {error && (
-                <div className="rounded-xl border border-[#F5C2B8] bg-[#FCEAE6] px-4 py-3 text-xs font-semibold text-[#8D2F18] flex items-center gap-2">
+                <div className="rounded-xl border border-[#F5C2B8] bg-[#FCEAE6] px-3.5 py-2.5 text-xs font-semibold text-[#8D2F18] flex items-center gap-2">
                     <AlertCircle className="w-4 h-4 shrink-0" />
                     <span>{error}</span>
                 </div>
             )}
 
             {loading ? (
-                <div className="flex flex-col items-center justify-center py-20 gap-3 text-[#718A9E]">
-                    <Loader2 className="w-7 h-7 animate-spin text-[#036989]" />
-                    <p className="text-xs font-bold uppercase tracking-wider">
-                        Loading Open Carton Production Checklists...
-                    </p>
+                <div className="flex items-center justify-center py-16 gap-2.5 text-[#718A9E]">
+                    <Loader2 className="w-5 h-5 animate-spin text-[#036989]" />
+                    <span className="text-xs font-bold uppercase tracking-wider">
+                        Loading Carton Production Tasks...
+                    </span>
                 </div>
-            ) : filteredOrders.length === 0 ? (
-                <div className="rounded-2xl border border-dashed border-[#CBD5E1] bg-white p-12 text-center space-y-2">
-                    <CheckCircle2 className="w-9 h-9 text-[#14804A] mx-auto" />
-                    <p className="text-sm font-bold text-[#11253E]">
-                        No matching open Carton orders
-                    </p>
-                    <p className="text-xs text-[#718A9E]">
-                        {searchQuery || statusFilter !== 'ALL'
-                            ? 'Try clearing your search or status filter.'
-                            : 'All Carton orders are currently closed or delivered.'}
-                    </p>
-                </div>
+            ) : viewMode === 'PRODUCT' ? (
+                <CartonProductCompactView
+                    orders={filteredProductOrders}
+                    statusTab={statusTab}
+                    onOpenTaskModal={(item) =>
+                        setModalTarget({
+                            order: item.order,
+                            capabilities: item.capabilities,
+                            step: item.step,
+                        })
+                    }
+                />
+            ) : statusTab === 'DONE' ? (
+                <CartonDoneHistoryTable
+                    items={filteredDoneHistory}
+                    onInspectItem={(item) => {
+                        const caps =
+                            orders.find((o) => o.order.id === item.order.id)?.capabilities ||
+                            evaluateCartonCapabilities(item.order);
+                        setModalTarget({
+                            order: item.order,
+                            capabilities: caps,
+                            step: item.step,
+                        });
+                    }}
+                />
             ) : (
-                <div className="space-y-3">
-                    {filteredOrders.map((hydrated) => (
-                        <CartonOrderCard
-                            key={hydrated.order.id}
-                            hydrated={hydrated}
-                            lookups={lookups}
-                            expanded={expandedIds.has(hydrated.order.id)}
-                            onToggleExpand={() => toggleExpand(hydrated.order.id)}
-                            savingStepId={savingStepId}
-                            onPatchStep={handlePatchStep}
-                        />
-                    ))}
-                </div>
+                <CartonProcessTables
+                    rowsByProcess={filteredPendingByProcess}
+                    savingStepId={savingStepId}
+                    onPatchStep={handlePatchStep}
+                    onOpenModal={(item) =>
+                        setModalTarget({
+                            order: item.order,
+                            capabilities: item.capabilities,
+                            step: item.step,
+                        })
+                    }
+                />
             )}
+
+            <CartonTaskActionModal
+                target={modalTarget}
+                lookups={lookups}
+                saving={Boolean(modalTarget && savingStepId === modalTarget.step.id)}
+                onPatch={handlePatchStep}
+                onClose={() => setModalTarget(null)}
+            />
         </div>
     );
 }

@@ -8,13 +8,16 @@ import {
     CartonSectionKey,
     CartonStepMeta,
     CartonStepRow,
+    CompletedCartonTaskHistoryItem,
     computeOrderChecklistSummary,
     evaluateCartonCapabilities,
+    extractStepVendor,
     getApplicableCartonSectionKeys,
-    getStepStatus,
     HydratedCartonOrder,
     isCartonOrder,
     isOpenOrderStatus,
+    isTerminalCartonStep,
+    resolveProcessDisplayStatus,
 } from '@/utils/cartonTodoWorkflow';
 
 export const dynamic = 'force-dynamic';
@@ -88,6 +91,7 @@ export async function GET() {
 
         const [
             ordersRes,
+            doneCartonTodoRes,
             fxRes,
             specsRes,
             consRes,
@@ -100,6 +104,13 @@ export async function GET() {
                 .select(ORDER_SELECT_FIELDS)
                 .not('status', 'in', '(Complete,complete,Delivered,delivered,Cancelled,cancelled)')
                 .order('id', { ascending: false }),
+            supabase
+                .from('order_todos')
+                .select('*')
+                .like('task_key', 'carton_%')
+                .eq('done', true)
+                .order('updated_at', { ascending: false })
+                .limit(500),
             supabase.from('special_effects').select('id, name'),
             supabase.from('specifications').select('id, name'),
             supabase.from('constructions').select('id, name'),
@@ -115,8 +126,26 @@ export async function GET() {
         if (ordersRes.error) throw ordersRes.error;
 
         const rawOpenOrders = (ordersRes.data || []) as unknown as CartonOrderRecord[];
+        const historicalDoneRows = (doneCartonTodoRes.data || []) as RawOrderTodoRow[];
+
+        // Fetch historical closed orders referenced by DONE tasks so completed history persists permanently
+        const openOrderIdSet = new Set(rawOpenOrders.map((o) => o.id));
+        const closedHistoryOrderIds = Array.from(
+            new Set(historicalDoneRows.map((r) => r.order_id).filter((id) => !openOrderIdSet.has(id)))
+        );
+
+        let closedHistoryOrders: CartonOrderRecord[] = [];
+        if (closedHistoryOrderIds.length > 0) {
+            const { data: histOrds } = await supabase
+                .from('orders')
+                .select(ORDER_SELECT_FIELDS)
+                .in('id', closedHistoryOrderIds);
+            closedHistoryOrders = (histOrds || []) as unknown as CartonOrderRecord[];
+        }
+
+        const allCombinedOrders = [...rawOpenOrders, ...closedHistoryOrders];
         const productIds = Array.from(
-            new Set(rawOpenOrders.map((o) => o.product_id).filter((v): v is string => Boolean(v)))
+            new Set(allCombinedOrders.map((o) => o.product_id).filter((v): v is string => Boolean(v)))
         );
 
         let productMap = new Map<string, CartonOrderProductRelation>();
@@ -131,12 +160,19 @@ export async function GET() {
             productMap = new Map((prods || []).map((p) => [p.id, p]));
         }
 
+        const hydrateOrder = (o: CartonOrderRecord): CartonOrderRecord => ({
+            ...o,
+            products: o.product_id ? productMap.get(o.product_id) || null : null,
+        });
+
         const openCartonOrders: CartonOrderRecord[] = rawOpenOrders
-            .map((o) => ({
-                ...o,
-                products: o.product_id ? productMap.get(o.product_id) || null : null,
-            }))
+            .map(hydrateOrder)
             .filter((o) => isOpenOrderStatus(o.status) && isCartonOrder(o));
+
+        const orderByIdMap = new Map<number, CartonOrderRecord>();
+        allCombinedOrders.map(hydrateOrder).forEach((o) => {
+            if (isCartonOrder(o)) orderByIdMap.set(o.id, o);
+        });
 
         const specialEffectsMap: Record<number | string, string> = {};
         (fxRes.data || []).forEach((f) => {
@@ -181,7 +217,7 @@ export async function GET() {
                         vendorSet.add(cleanName);
                     }
                 } catch {
-                    // ignore malformed metadata notes
+                    // ignore malformed notes
                 }
             } else if (tx.notes) {
                 const match = String(tx.notes).match(/Warehouse:\s*([^|(\n]+)/i);
@@ -255,6 +291,19 @@ export async function GET() {
                 const existing = existingByKey.get(key);
                 const def = CARTON_SECTION_META[key];
                 if (!existing) {
+                    const initialStatus =
+                        key === 'carton_paper'
+                            ? 'TO BE ORDERED'
+                            : key === 'carton_special_ink'
+                            ? 'TO BE ORDERED'
+                            : key === 'carton_plate'
+                            ? 'PLATE NOT AVAILABLE'
+                            : key === 'carton_foiling' || key === 'carton_embossing'
+                            ? 'BLOCK NOT AVAILABLE'
+                            : key === 'carton_punch'
+                            ? 'DIE NOT AVAILABLE'
+                            : 'PENDING';
+
                     rowsToInsert.push({
                         order_id: ord.id,
                         task_key: key,
@@ -264,7 +313,7 @@ export async function GET() {
                         parent_key: null,
                         sort_order: def.sortOrder,
                         meta: {
-                            status: 'PENDING',
+                            status: initialStatus,
                             section: key,
                         },
                     });
@@ -280,7 +329,6 @@ export async function GET() {
             }
         }
 
-        // Apply idempotent Carton sync mutations (strictly scoped to open Carton orders only)
         if (legacyIdsToDelete.length > 0) {
             for (let i = 0; i < legacyIdsToDelete.length; i += 100) {
                 const chunk = legacyIdsToDelete.slice(i, i + 100);
@@ -343,8 +391,54 @@ export async function GET() {
             };
         });
 
+        // Build DONE history across both active open Carton orders AND historical closed Carton orders
+        const doneStepById = new Map<number, CartonStepRow>();
+        hydratedOrders.forEach((h) => {
+            h.steps.forEach((s) => {
+                if (isTerminalCartonStep(s)) doneStepById.set(s.id, s);
+            });
+        });
+        historicalDoneRows.forEach((r) => {
+            if (!CARTON_KEY_SET.has(r.task_key) || r.skipped) return;
+            const ord = orderByIdMap.get(r.order_id);
+            if (!ord) return;
+            if (!doneStepById.has(r.id)) {
+                doneStepById.set(r.id, {
+                    ...r,
+                    task_key: r.task_key as CartonSectionKey,
+                    meta: (r.meta || {}) as CartonStepMeta,
+                });
+            }
+        });
+
+        const completedHistory: CompletedCartonTaskHistoryItem[] = Array.from(doneStepById.values())
+            .map((step) => {
+                const ord = orderByIdMap.get(step.order_id);
+                if (!ord) return null;
+                const def = CARTON_SECTION_META[step.task_key];
+                const m = step.meta || {};
+                const compDate =
+                    m.completedAt ||
+                    m.receivedAt ||
+                    m.transfer?.completedAt ||
+                    m.savedAt ||
+                    step.updated_at ||
+                    '';
+                return {
+                    step,
+                    order: ord,
+                    processLabel: def?.title || step.label,
+                    completionStatus: resolveProcessDisplayStatus(step),
+                    vendor: extractStepVendor(step, ord),
+                    completionDate: compDate,
+                };
+            })
+            .filter((x): x is CompletedCartonTaskHistoryItem => Boolean(x))
+            .sort((a, b) => (b.completionDate || '').localeCompare(a.completionDate || ''));
+
         return NextResponse.json({
             orders: hydratedOrders,
+            completedHistory,
             lookups: {
                 printers: Array.from(printerSet).sort((a, b) => a.localeCompare(b)),
                 paperVendors: Array.from(vendorSet).sort((a, b) => a.localeCompare(b)),
@@ -436,11 +530,14 @@ export async function PATCH(req: NextRequest) {
                   section: targetRow.task_key as CartonSectionKey,
               };
 
-        const computedStatus = getStepStatus({ done: Boolean(done), meta: nextMeta });
-        nextMeta.status = computedStatus;
-
         const nextDone =
-            typeof done === 'boolean' ? done : computedStatus === 'COMPLETED';
+            typeof done === 'boolean'
+                ? done
+                : isTerminalCartonStep({
+                      done: false,
+                      task_key: targetRow.task_key as CartonSectionKey,
+                      meta: nextMeta,
+                  });
 
         const updatePayload: Record<string, unknown> = {
             meta: nextMeta,

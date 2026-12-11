@@ -2,90 +2,58 @@
 
 import { useState, useId } from 'react';
 import { supabase } from '@/utils/supabase/client';
+import { CartonAttachment, CartonSectionKey } from '@/utils/cartonTodoWorkflow';
 import {
-    CartonAttachment,
-    CartonSectionKey,
-    CartonTaskStatus,
-} from '@/utils/cartonTodoWorkflow';
-import {
-    CheckCircle2,
-    Clock,
     ExternalLink,
     FileText,
     Image as ImageIcon,
     Loader2,
-    PackageCheck,
-    Send,
-    ShoppingCart,
     Trash2,
     Upload,
 } from 'lucide-react';
 
-const STATUS_STYLE_MAP: Record<CartonTaskStatus, { cls: string; label: string }> = {
-    'PENDING': {
-        cls: 'bg-slate-100 text-slate-700 border-slate-300',
-        label: 'PENDING',
-    },
-    'IN PROGRESS': {
-        cls: 'bg-[#E4F3F7] text-[#024B62] border-[#9AD0E0]',
-        label: 'IN PROGRESS',
-    },
-    'WAITING FOR APPROVAL': {
-        cls: 'bg-amber-50 text-amber-800 border-amber-300',
-        label: 'WAITING FOR APPROVAL',
-    },
-    'ORDERED': {
-        cls: 'bg-indigo-50 text-indigo-800 border-indigo-300',
-        label: 'ORDERED',
-    },
-    'SENT TO VENDOR': {
-        cls: 'bg-orange-50 text-orange-800 border-orange-300',
-        label: 'SENT TO VENDOR',
-    },
-    'RECEIVED': {
-        cls: 'bg-cyan-50 text-cyan-800 border-cyan-300',
-        label: 'RECEIVED',
-    },
-    'COMPLETED': {
-        cls: 'bg-[#E3F5EB] text-[#14804A] border-[#9AD8B6]',
-        label: 'COMPLETED',
-    },
-};
+export function getBadgeStyle(status: string): string {
+    const s = String(status || '').toUpperCase().trim();
+    if (
+        s === 'COMPLETED' ||
+        s === 'AVAILABLE' ||
+        s === 'OLD' ||
+        s === 'RECEIVED' ||
+        s === 'TRANSFERRED' ||
+        s === 'SCHEDULED' ||
+        s.endsWith('RECEIVED')
+    ) {
+        return 'bg-[#E3F5EB] text-[#14804A] border-[#9AD8B6]';
+    }
+    if (s === 'RECD APPROVAL FILE') {
+        return 'bg-amber-50 text-amber-800 border-amber-300';
+    }
+    if (s === 'APPROVAL GIVEN' || s === 'APPROVED') {
+        return 'bg-[#E4F3F7] text-[#024B62] border-[#9AD0E0]';
+    }
+    if (s === 'ORDERED') {
+        return 'bg-indigo-50 text-indigo-800 border-indigo-300';
+    }
+    if (s.startsWith('SENT') || s === 'IN STOCK') {
+        return 'bg-sky-50 text-sky-800 border-sky-300';
+    }
+    if (s === 'TRANSFER REQUIRED' || s === 'PARTIALLY AVAILABLE') {
+        return 'bg-orange-50 text-orange-800 border-orange-300';
+    }
+    if (s.includes('NOT AVAILABLE') || s === 'TO BE ORDERED') {
+        return 'bg-[#FCEAE6] text-[#8D2F18] border-[#F5C2B8]';
+    }
+    return 'bg-slate-100 text-slate-700 border-slate-300';
+}
 
-export function CartonStatusBadge({
-    status,
-    compact = false,
-}: {
-    status: CartonTaskStatus;
-    compact?: boolean;
-}) {
-    const cfg = STATUS_STYLE_MAP[status] || STATUS_STYLE_MAP.PENDING;
-    const renderIcon = () => {
-        const iconCls = compact ? 'w-3 h-3 shrink-0' : 'w-3.5 h-3.5 shrink-0';
-        switch (status) {
-            case 'COMPLETED':
-                return <CheckCircle2 className={iconCls} />;
-            case 'WAITING FOR APPROVAL':
-                return <Clock className={iconCls} />;
-            case 'ORDERED':
-                return <ShoppingCart className={iconCls} />;
-            case 'SENT TO VENDOR':
-                return <Send className={iconCls} />;
-            case 'RECEIVED':
-                return <PackageCheck className={iconCls} />;
-            default:
-                return <Clock className={iconCls} />;
-        }
-    };
-
+export function CartonStatusBadge({ status }: { status: string }) {
     return (
         <span
-            className={`inline-flex items-center gap-1.5 rounded-full border font-bold tracking-wider uppercase whitespace-nowrap ${
-                compact ? 'px-2.5 py-0.5 text-[10px]' : 'px-3 py-1 text-[11px]'
-            } ${cfg.cls}`}
+            className={`inline-flex items-center px-2 py-0.5 rounded-md border text-[10px] font-extrabold uppercase tracking-wider whitespace-nowrap ${getBadgeStyle(
+                status
+            )}`}
         >
-            {renderIcon()}
-            <span>{cfg.label}</span>
+            {status}
         </span>
     );
 }
@@ -118,7 +86,7 @@ export function ComboInput({
                 value={value}
                 onChange={(e) => onChange(e.target.value)}
                 placeholder={placeholder}
-                className="w-full min-h-[40px] rounded-xl border border-[#E2E8F0] bg-white px-3 py-2 text-xs font-medium text-[#11253E] placeholder:text-[#718A9E] focus:border-[#036989] focus:outline-none focus:ring-2 focus:ring-[#036989]/15"
+                className="w-full min-h-[38px] rounded-xl border border-[#CBD5E1] bg-white px-3 py-1.5 text-xs font-medium text-[#11253E] placeholder:text-[#718A9E] focus:border-[#036989] focus:outline-none focus:ring-2 focus:ring-[#036989]/15"
             />
             <datalist id={listId}>
                 {options.map((opt) => (
@@ -129,7 +97,7 @@ export function ComboInput({
     );
 }
 
-function isImageAttachment(att: CartonAttachment | null | undefined): boolean {
+export function isImageAttachment(att: CartonAttachment | null | undefined): boolean {
     if (!att) return false;
     return /\.(png|jpe?g|webp|gif|bmp|svg)(\?|$)/i.test(att.fileName || att.url);
 }
@@ -246,19 +214,17 @@ export function AttachmentUploader({
                 </label>
             </div>
 
-            {uploadErr && (
-                <p className="text-xs font-semibold text-[#8D2F18]">{uploadErr}</p>
-            )}
+            {uploadErr && <p className="text-xs font-semibold text-[#8D2F18]">{uploadErr}</p>}
 
             {attachment && (
-                <div className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-[#E2E8F0] bg-white p-2.5">
-                    <div className="flex items-center gap-3 min-w-0">
+                <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-[#E2E8F0] bg-white p-2">
+                    <div className="flex items-center gap-2.5 min-w-0">
                         {isImageAttachment(attachment) ? (
                             <a
                                 href={attachment.url}
                                 target="_blank"
                                 rel="noopener noreferrer"
-                                className="block w-16 h-16 rounded-lg overflow-hidden border border-[#E2E8F0] shrink-0 bg-slate-50"
+                                className="block w-12 h-12 rounded-md overflow-hidden border border-[#E2E8F0] shrink-0 bg-slate-50"
                             >
                                 <img
                                     src={attachment.url}
@@ -267,8 +233,8 @@ export function AttachmentUploader({
                                 />
                             </a>
                         ) : (
-                            <div className="w-10 h-10 rounded-lg bg-[#E4F3F7] text-[#036989] flex items-center justify-center shrink-0">
-                                <FileText className="w-5 h-5" />
+                            <div className="w-8 h-8 rounded-md bg-[#E4F3F7] text-[#036989] flex items-center justify-center shrink-0">
+                                <FileText className="w-4 h-4" />
                             </div>
                         )}
                         <div className="min-w-0">
@@ -279,9 +245,9 @@ export function AttachmentUploader({
                                 href={attachment.url}
                                 target="_blank"
                                 rel="noopener noreferrer"
-                                className="inline-flex items-center gap-1 text-[11px] font-semibold text-[#036989] hover:underline mt-0.5"
+                                className="inline-flex items-center gap-1 text-[11px] font-semibold text-[#036989] hover:underline"
                             >
-                                <span>Open / Download File</span>
+                                <span>View / Download</span>
                                 <ExternalLink className="w-3 h-3" />
                             </a>
                         </div>
@@ -291,10 +257,10 @@ export function AttachmentUploader({
                         <button
                             type="button"
                             onClick={() => onClear()}
-                            className="p-2 rounded-lg text-slate-400 hover:text-[#8D2F18] hover:bg-[#FCEAE6] transition-colors cursor-pointer"
-                            title="Remove attachment"
+                            className="p-1.5 rounded-lg text-slate-400 hover:text-[#8D2F18] hover:bg-[#FCEAE6] cursor-pointer"
+                            title="Remove file"
                         >
-                            <Trash2 className="w-4 h-4" />
+                            <Trash2 className="w-3.5 h-3.5" />
                         </button>
                     )}
                 </div>
@@ -302,16 +268,14 @@ export function AttachmentUploader({
 
             {!attachment && fallbackPdfUrl && (
                 <div className="flex items-center justify-between gap-2 rounded-lg bg-white border border-[#E2E8F0] px-2.5 py-1.5 text-[11px]">
-                    <span className="text-[#3B556E] font-medium">
-                        Product Master Artwork available:
-                    </span>
+                    <span className="text-[#3B556E] font-medium">Master Artwork PDF:</span>
                     <a
                         href={fallbackPdfUrl}
                         target="_blank"
                         rel="noopener noreferrer"
                         className="inline-flex items-center gap-1 font-bold text-[#036989] hover:underline"
                     >
-                        <span>View Product Artwork PDF</span>
+                        <span>View PDF</span>
                         <ExternalLink className="w-3 h-3" />
                     </a>
                 </div>

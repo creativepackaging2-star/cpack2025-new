@@ -729,6 +729,11 @@ export default function TodosPage() {
             const validTodos: TodoItem[] = [];
 
             (todosData || []).forEach((t: any) => {
+                // Always preserve Carton workflow rows & history even for completed orders
+                if (String(t.task_key || '').startsWith('carton_')) {
+                    return;
+                }
+
                 // If order is completed or deleted -> remove task
                 if (!openOrderIds.has(t.order_id)) {
                     tasksToDeleteForCompleted.push(t.id);
@@ -885,72 +890,66 @@ export default function TodosPage() {
     }, [todos]);
 
     return (
-        <div className="space-y-6 max-w-6xl mx-auto pb-16">
+        <div className="space-y-3 max-w-7xl mx-auto pb-12">
             <PageHeader
                 title="To-Do"
                 icon={<CheckSquare className="w-6 h-6" />}
                 actions={
-                    activeCategoryTab === 'labels_inserts' ? (
-                        <div className="flex items-center gap-2">
-                            <span className="text-xs font-bold text-slate-600 bg-slate-100 border border-slate-200 px-3 py-1.5 rounded-xl">
-                                {openOrdersCount} Open Orders
-                            </span>
-                            {pendingCount > 0 && (
-                                <span className="text-xs font-bold text-rose-600 bg-rose-50 border border-rose-200 px-3 py-1.5 rounded-xl">
-                                    {pendingCount} Pending Tasks
-                                </span>
-                            )}
+                    <div className="flex items-center gap-2">
+                        <div className="inline-flex items-center gap-1 rounded-xl bg-[#F4F6F9] p-1 border border-[#E2E8F0]">
                             <button
-                                onClick={() => setShowGenerateModal(true)}
-                                className="flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-indigo-600 text-white text-xs font-bold hover:bg-indigo-700 transition-all cursor-pointer shadow-xs active:scale-95"
-                                title="Generate todos for an open order"
+                                type="button"
+                                onClick={() => setActiveCategoryTab('cartons')}
+                                className={`px-3 py-1 rounded-lg text-xs font-extrabold uppercase tracking-wider transition-colors cursor-pointer ${
+                                    activeCategoryTab === 'cartons'
+                                        ? 'bg-[#036989] text-white shadow-xs'
+                                        : 'text-[#3B556E] hover:text-[#11253E]'
+                                }`}
                             >
-                                <Plus className="w-3.5 h-3.5" /> Generate
+                                Cartons
                             </button>
                             <button
-                                onClick={fetchTodos}
-                                className="p-2 rounded-xl text-slate-500 hover:text-indigo-600 hover:bg-slate-100 transition-all cursor-pointer"
-                                title="Refresh Tasks"
+                                type="button"
+                                onClick={() => setActiveCategoryTab('labels_inserts')}
+                                className={`px-3 py-1 rounded-lg text-xs font-bold uppercase tracking-wider transition-colors cursor-pointer ${
+                                    activeCategoryTab === 'labels_inserts'
+                                        ? 'bg-[#11253E] text-white shadow-xs'
+                                        : 'text-[#718A9E] hover:text-[#11253E]'
+                                }`}
                             >
-                                <RefreshCw className={`w-4 h-4 ${loading ? 'animate-spin' : ''}`} />
+                                Labels &amp; Inserts
                             </button>
                         </div>
-                    ) : undefined
+
+                        {activeCategoryTab === 'labels_inserts' && (
+                            <>
+                                <span className="text-xs font-bold text-slate-600 bg-slate-100 border border-slate-200 px-3 py-1.5 rounded-xl">
+                                    {openOrdersCount} Open Orders
+                                </span>
+                                {pendingCount > 0 && (
+                                    <span className="text-xs font-bold text-rose-600 bg-rose-50 border border-rose-200 px-3 py-1.5 rounded-xl">
+                                        {pendingCount} Pending Tasks
+                                    </span>
+                                )}
+                                <button
+                                    onClick={() => setShowGenerateModal(true)}
+                                    className="flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-indigo-600 text-white text-xs font-bold hover:bg-indigo-700 transition-all cursor-pointer shadow-xs active:scale-95"
+                                    title="Generate todos for an open order"
+                                >
+                                    <Plus className="w-3.5 h-3.5" /> Generate
+                                </button>
+                                <button
+                                    onClick={fetchTodos}
+                                    className="p-2 rounded-xl text-slate-500 hover:text-indigo-600 hover:bg-slate-100 transition-all cursor-pointer"
+                                    title="Refresh Tasks"
+                                >
+                                    <RefreshCw className={`w-4 h-4 ${loading ? 'animate-spin' : ''}`} />
+                                </button>
+                            </>
+                        )}
+                    </div>
                 }
             />
-
-            {/* Product Type Workflow Switcher */}
-            <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-[#E2E8F0] bg-white p-2 shadow-xs">
-                <div className="flex flex-wrap items-center gap-1.5">
-                    <button
-                        type="button"
-                        onClick={() => setActiveCategoryTab('cartons')}
-                        className={`px-4 py-2 rounded-xl text-xs font-extrabold uppercase tracking-wider transition-colors cursor-pointer ${
-                            activeCategoryTab === 'cartons'
-                                ? 'bg-[#036989] text-white shadow-xs'
-                                : 'text-[#3B556E] hover:bg-[#F4F6F9] hover:text-[#11253E]'
-                        }`}
-                    >
-                        Cartons — Production Checklist
-                    </button>
-                    <button
-                        type="button"
-                        onClick={() => setActiveCategoryTab('labels_inserts')}
-                        className={`px-4 py-2 rounded-xl text-xs font-bold uppercase tracking-wider transition-colors cursor-pointer ${
-                            activeCategoryTab === 'labels_inserts'
-                                ? 'bg-[#11253E] text-white shadow-xs'
-                                : 'text-[#718A9E] hover:bg-[#F4F6F9] hover:text-[#11253E]'
-                        }`}
-                    >
-                        Labels &amp; Inserts
-                    </button>
-                </div>
-                <span className="text-[11px] font-semibold text-[#718A9E] px-2">
-                    {activeCategoryTab === 'cartons'
-                        ? 'Order-wise conditional checklist (Carton workflow)'
-                        : 'Existing Labels & Inserts task view'}
-                </span>
-            </div>
 
             {activeCategoryTab === 'cartons' ? (
                 <CartonTodoDashboard />
