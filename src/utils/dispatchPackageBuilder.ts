@@ -9,8 +9,9 @@ import {
 } from '@/utils/generateCoaPdf';
 import {
     getZohoAccessToken,
-    findZohoInvoiceByNumber,
-    listZohoSyncSnapshots,
+    findZohoInvoiceSummaryByNumber,
+    fetchZohoInvoiceDetail,
+    getZohoSyncSnapshotByInvoiceNumber,
     reconcileZohoInvoiceWithOrders,
 } from '@/utils/zohoSync';
 
@@ -65,7 +66,10 @@ export async function compileDispatchPackageForInvoice(
         return null;
     }
 
-    const accessToken = await getZohoAccessToken();
+    const [accessToken, existingSnap] = await Promise.all([
+        getZohoAccessToken(),
+        getZohoSyncSnapshotByInvoiceNumber(trimmed),
+    ]);
     if (!accessToken) {
         if (options.useDiskCache !== false) {
             const cached = findCachedPdfOnDisk();
@@ -74,31 +78,32 @@ export async function compileDispatchPackageForInvoice(
         throw new Error('Failed to obtain Zoho access token');
     }
 
-    const found = await findZohoInvoiceByNumber(trimmed, accessToken);
+    const found = await findZohoInvoiceSummaryByNumber(trimmed, accessToken);
     if (!found) {
         return null;
     }
 
     const matchedOrgId = found.orgId;
-    const zohoInvoiceId = found.detail.invoice_id;
-    const zModStr = found.detail.last_modified_time || found.summary.last_modified_time || '';
+    const zohoInvoiceId = found.summary.invoice_id;
+    const zModStr = found.summary.last_modified_time || '';
     const zModMs = zModStr ? Date.parse(zModStr) : 0;
 
     // Ensure Supabase orders match Zoho's live line items before trusting any cached PDF or rendering COAs
-    const snapshots = await listZohoSyncSnapshots();
-    const existingSnap = snapshots.get(trimmed);
     let reconciledChanged = false;
     if (
         !existingSnap ||
         (zModStr && existingSnap.lastModifiedTime !== zModStr) ||
-        (found.detail.status || '').toLowerCase() === 'void'
+        (found.summary.status || '').toLowerCase() === 'void'
     ) {
-        const rec = await reconcileZohoInvoiceWithOrders({
-            zohoDetail: found.detail,
-            orgId: matchedOrgId,
-            existingSnap,
-        });
-        reconciledChanged = rec.changed;
+        const detail = await fetchZohoInvoiceDetail(matchedOrgId, zohoInvoiceId, accessToken);
+        if (detail) {
+            const rec = await reconcileZohoInvoiceWithOrders({
+                zohoDetail: detail,
+                orgId: matchedOrgId,
+                existingSnap,
+            });
+            reconciledChanged = rec.changed;
+        }
     }
 
     if (options.useDiskCache !== false && !reconciledChanged) {
@@ -108,10 +113,16 @@ export async function compileDispatchPackageForInvoice(
         }
     }
 
-    const pdfFetchRes = await fetch(
-        `https://www.zohoapis.com/books/v3/invoices/${zohoInvoiceId}?organization_id=${matchedOrgId}&accept=pdf`,
-        { headers: { Authorization: `Zoho-oauthtoken ${accessToken}` } }
-    );
+    const [pdfFetchRes, ordersRes] = await Promise.all([
+        fetch(
+            `https://www.zohoapis.com/books/v3/invoices/${zohoInvoiceId}?organization_id=${matchedOrgId}&accept=pdf`,
+            { headers: { Authorization: `Zoho-oauthtoken ${accessToken}` } }
+        ),
+        supabase
+            .from('orders')
+            .select(ORDER_COA_SELECT_QUERY)
+            .eq('invoice_no', trimmed),
+    ]);
     if (!pdfFetchRes.ok) {
         throw new Error(`Failed to download invoice PDF from Zoho: HTTP ${pdfFetchRes.status}`);
     }
@@ -126,10 +137,7 @@ export async function compileDispatchPackageForInvoice(
         copiedPages.forEach((p) => mergedDoc.addPage(p));
     }
 
-    const { data: orders } = await supabase
-        .from('orders')
-        .select(ORDER_COA_SELECT_QUERY)
-        .eq('invoice_no', trimmed);
+    const orders = ordersRes.data;
 
     const brand = getCompanyBranding(trimmed);
 

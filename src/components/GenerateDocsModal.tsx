@@ -36,9 +36,10 @@ export { normalizeCompany, parseOrderPoInfo, parseBoxesFromPacking };
 interface GenerateDocsModalProps {
     isOpen: boolean;
     onClose: () => void;
+    onOrdersChanged?: () => void;
 }
 
-export default function GenerateDocsModal({ isOpen, onClose }: GenerateDocsModalProps) {
+export default function GenerateDocsModal({ isOpen, onClose, onOrdersChanged }: GenerateDocsModalProps) {
     const router = useRouter();
 
     const [loading, setLoading] = useState(true);
@@ -74,7 +75,10 @@ export default function GenerateDocsModal({ isOpen, onClose }: GenerateDocsModal
         invoiceUrl?: string;
         invoice?: any;
         orderIds?: number[];
+        pdfBase64?: string;
+        pdfError?: string;
     } | null>(null);
+    const [retryingPdf, setRetryingPdf] = useState(false);
 
     // Email modal state
     const [emailModalInvoice, setEmailModalInvoice] = useState<any | null>(null);
@@ -324,6 +328,7 @@ export default function GenerateDocsModal({ isOpen, onClose }: GenerateDocsModal
                 }
                 return o;
             }));
+            onOrdersChanged?.();
         } catch (err: any) {
             alert('Failed to unlink invoice: ' + err.message);
         }
@@ -342,12 +347,75 @@ export default function GenerateDocsModal({ isOpen, onClose }: GenerateDocsModal
         setShowProcessingChargeStep(true);
     };
 
+    const downloadDispatchPdf = async (downloadUrl: string, invoiceNumber: string, fallbackBase64?: string) => {
+        if (fallbackBase64) {
+            const link = document.createElement('a');
+            link.href = fallbackBase64;
+            link.download = `Dispatch_Documents_${invoiceNumber}.pdf`;
+            document.body.appendChild(link);
+            link.click();
+            document.body.removeChild(link);
+            return;
+        }
+
+        const pdfUrl = downloadUrl.includes('?') ? `${downloadUrl}&refresh=true` : `${downloadUrl}?refresh=true`;
+        const pdfRes = await fetch(pdfUrl);
+        if (!pdfRes.ok) {
+            const errText = await pdfRes.text().catch(() => '');
+            let errMsg = `Server error (${pdfRes.status}) while compiling dispatch PDF.`;
+            try {
+                const parsed = errText ? JSON.parse(errText) : null;
+                if (parsed?.error) errMsg = parsed.error;
+            } catch {}
+            throw new Error(errMsg);
+        }
+
+        const contentType = pdfRes.headers.get('content-type') || '';
+        if (!contentType.includes('pdf')) {
+            throw new Error('Server did not return a PDF file.');
+        }
+
+        const blob = await pdfRes.blob();
+        const blobUrl = URL.createObjectURL(blob);
+        const link = document.createElement('a');
+        link.href = blobUrl;
+        link.download = `Dispatch_Documents_${invoiceNumber}.pdf`;
+        document.body.appendChild(link);
+        link.click();
+        document.body.removeChild(link);
+        setTimeout(() => URL.revokeObjectURL(blobUrl), 60000);
+    };
+
+    const handleRetryPdfDownload = async () => {
+        if (!generatedResult || retryingPdf) return;
+        setRetryingPdf(true);
+        try {
+            await downloadDispatchPdf(generatedResult.downloadUrl, generatedResult.invoiceNumber);
+            setGeneratedResult(prev => (prev ? { ...prev, pdfError: undefined } : prev));
+        } catch (err: unknown) {
+            const rawMsg = err instanceof Error ? err.message : '';
+            setGeneratedResult(prev =>
+                prev
+                    ? {
+                          ...prev,
+                          pdfError:
+                              rawMsg === 'Failed to fetch'
+                                  ? 'Connection timed out while compiling the dispatch PDF. Click Retry below to download again without creating a duplicate invoice.'
+                                  : (rawMsg || 'Failed to download dispatch PDF.'),
+                      }
+                    : prev
+            );
+        } finally {
+            setRetryingPdf(false);
+        }
+    };
+
     const handleConfirmAndProceed = async () => {
         if (!addProcessingCharges) return;
 
         setShowProcessingChargeStep(false);
         setIsGeneratingPackage(true);
-        setGenerationProgressText('Creating official invoice in Zoho Books...');
+        setGenerationProgressText('Creating official invoice in Zoho Books & updating orders...');
         setGenerationError(null);
 
         try {
@@ -361,6 +429,7 @@ export default function GenerateDocsModal({ isOpen, onClose }: GenerateDocsModal
                     procQty: parseFloat(procQty) || 1,
                     procAmount: parseFloat(procAmount) || 0,
                     procName: procDescription.trim() || 'Label Processing Charges',
+                    createOnly: true,
                 }),
             });
 
@@ -381,33 +450,38 @@ export default function GenerateDocsModal({ isOpen, onClose }: GenerateDocsModal
                 data = null;
             }
             if (!res.ok || !data?.success) {
-                throw new Error(data?.error || (res.ok ? 'Invalid response from dispatch generator.' : `Server error (${res.status}) while generating dispatch package.`));
+                throw new Error(data?.error || (res.ok ? 'Invalid response from dispatch generator.' : `Server error (${res.status}) while generating invoice.`));
             }
 
-            // Automatically trigger browser download of unified PDF (supports in-memory base64 & URL)
-            const downloadHref = data.pdfBase64 || data.downloadUrl;
-            if (downloadHref) {
-                const link = document.createElement('a');
-                link.href = downloadHref;
-                link.download = `Dispatch_Documents_${data.invoiceNumber}.pdf`;
-                document.body.appendChild(link);
-                link.click();
-                document.body.removeChild(link);
-            }
-
-            setGeneratedResult(data);
             setSelectedIds([]);
+            onOrdersChanged?.();
+            fetchCandidateOrders().catch(() => {});
+
+            // Phase 2: Compile & download 3-copy invoice + official live /orders/[id]/coa PDF in its own request budget
+            setGenerationProgressText(`Invoice ${data.invoiceNumber} created! Compiling 3 copies & live order COAs...`);
+            try {
+                await downloadDispatchPdf(data.downloadUrl, data.invoiceNumber, data.pdfBase64);
+                setGeneratedResult(data);
+            } catch (pdfErr: unknown) {
+                const rawPdfMsg = pdfErr instanceof Error ? pdfErr.message : '';
+                setGeneratedResult({
+                    ...data,
+                    pdfError:
+                        rawPdfMsg === 'Failed to fetch'
+                            ? 'Connection timed out while compiling the dispatch PDF. Click Retry below—your Zoho invoice is already saved.'
+                            : (rawPdfMsg || 'Could not download compiled PDF automatically.'),
+                });
+            }
         } catch (err: unknown) {
             console.error('Error creating dispatch package:', err);
             const rawMsg = err instanceof Error ? err.message : '';
             setGenerationError(
                 rawMsg === 'Failed to fetch'
-                    ? 'Connection timed out while compiling the dispatch PDF. Please check Sales Invoices before retrying—the Zoho invoice may already have been created.'
+                    ? 'Connection timed out while creating the Zoho invoice. Please check Sales Invoices before retrying.'
                     : (rawMsg || 'An unexpected error occurred while generating documents.')
             );
         } finally {
             setIsGeneratingPackage(false);
-            // Always refresh order list so any newly invoiced orders are immediately locked/removed
             fetchCandidateOrders().catch(() => {});
         }
     };
@@ -948,7 +1022,7 @@ export default function GenerateDocsModal({ isOpen, onClose }: GenerateDocsModal
                         <div className="space-y-1">
                             <h4 className="text-base font-black text-slate-900 uppercase tracking-tight">Generating Dispatch Package</h4>
                             <p className="text-xs font-medium text-slate-500">
-                                Creating official Zoho invoice, compiling 3 identical copies and official COAs...
+                                {generationProgressText}
                             </p>
                         </div>
 
@@ -990,13 +1064,23 @@ export default function GenerateDocsModal({ isOpen, onClose }: GenerateDocsModal
                 <div className="fixed inset-0 z-[130] flex items-center justify-center p-4 bg-slate-950/80 backdrop-blur-md animate-in fade-in duration-200">
                     <div className="bg-white rounded-3xl shadow-2xl border border-emerald-200 max-w-lg w-full overflow-hidden animate-in zoom-in-95 duration-200">
                         {/* Header Banner */}
-                        <div className="p-6 bg-gradient-to-br from-emerald-600 to-teal-700 text-white flex flex-col items-center text-center space-y-3">
+                        <div className={`p-6 text-white flex flex-col items-center text-center space-y-3 ${
+                            generatedResult.pdfError
+                                ? 'bg-gradient-to-br from-amber-600 to-orange-700'
+                                : 'bg-gradient-to-br from-emerald-600 to-teal-700'
+                        }`}>
                             <div className="w-14 h-14 rounded-2xl bg-white/20 backdrop-blur-sm border border-white/30 flex items-center justify-center shadow-lg">
-                                <CheckCircle2 className="w-8 h-8 text-white" />
+                                {generatedResult.pdfError
+                                    ? <AlertCircle className="w-8 h-8 text-white" />
+                                    : <CheckCircle2 className="w-8 h-8 text-white" />}
                             </div>
                             <div className="space-y-1">
-                                <span className="text-[11px] font-bold uppercase tracking-widest text-emerald-100">Success</span>
-                                <h3 className="text-xl font-black">Dispatch Package Ready!</h3>
+                                <span className="text-[11px] font-bold uppercase tracking-widest text-white/90">
+                                    {generatedResult.pdfError ? 'Invoice Saved' : 'Success'}
+                                </span>
+                                <h3 className="text-xl font-black">
+                                    {generatedResult.pdfError ? 'Invoice Created — Retry PDF' : 'Dispatch Package Ready!'}
+                                </h3>
                                 <div className="inline-flex items-center gap-1.5 px-3 py-1 bg-white/10 backdrop-blur-md rounded-full border border-white/20 text-xs font-black">
                                     <span>Invoice No:</span>
                                     <span className="text-white underline">{generatedResult.invoiceNumber}</span>
@@ -1006,26 +1090,49 @@ export default function GenerateDocsModal({ isOpen, onClose }: GenerateDocsModal
 
                         {/* Content */}
                         <div className="p-6 space-y-5">
-                            <div className="bg-slate-50 border border-slate-200 rounded-2xl p-4 text-xs space-y-2">
-                                <div className="flex items-center gap-2 font-bold text-slate-800">
-                                    <CheckCircle2 className="w-4 h-4 text-emerald-600" />
-                                    <span>Download Started Automatically</span>
+                            {generatedResult.pdfError ? (
+                                <div className="bg-amber-50 border border-amber-200 rounded-2xl p-4 text-xs space-y-1.5">
+                                    <div className="flex items-center gap-2 font-bold text-amber-900">
+                                        <AlertCircle className="w-4 h-4 text-amber-600 shrink-0" />
+                                        <span>PDF Download Needs Retry</span>
+                                    </div>
+                                    <p className="text-amber-800 text-[11px] leading-relaxed pl-6">
+                                        {generatedResult.pdfError} Orders have already been updated and invoice <strong>{generatedResult.invoiceNumber}</strong> is saved in Zoho Books.
+                                    </p>
                                 </div>
-                                <p className="text-slate-600 text-[11px] leading-relaxed pl-6">
-                                    Your unified PDF contains <strong>3 identical copies of the official Tax Invoice</strong> and all <strong>official client Certificates of Analysis (COAs)</strong>.
-                                </p>
-                            </div>
+                            ) : (
+                                <div className="bg-slate-50 border border-slate-200 rounded-2xl p-4 text-xs space-y-2">
+                                    <div className="flex items-center gap-2 font-bold text-slate-800">
+                                        <CheckCircle2 className="w-4 h-4 text-emerald-600" />
+                                        <span>Download Started Automatically</span>
+                                    </div>
+                                    <p className="text-slate-600 text-[11px] leading-relaxed pl-6">
+                                        Your unified PDF contains <strong>3 identical copies of the official Tax Invoice</strong> and all <strong>official client Certificates of Analysis (COAs)</strong>.
+                                    </p>
+                                </div>
+                            )}
 
                             {/* Action Buttons */}
                             <div className="space-y-2.5">
-                                <a
-                                    href={generatedResult.downloadUrl}
-                                    download={`Dispatch_Documents_${generatedResult.invoiceNumber}.pdf`}
-                                    className="w-full flex items-center justify-center gap-2 px-4 py-3 bg-emerald-600 hover:bg-emerald-700 text-white rounded-xl text-xs font-black shadow-md shadow-emerald-600/30 transition-all cursor-pointer"
+                                <button
+                                    type="button"
+                                    onClick={handleRetryPdfDownload}
+                                    disabled={retryingPdf}
+                                    className={`w-full flex items-center justify-center gap-2 px-4 py-3 text-white rounded-xl text-xs font-black shadow-md transition-all cursor-pointer disabled:opacity-60 ${
+                                        generatedResult.pdfError
+                                            ? 'bg-amber-600 hover:bg-amber-700 shadow-amber-600/30'
+                                            : 'bg-emerald-600 hover:bg-emerald-700 shadow-emerald-600/30'
+                                    }`}
                                 >
-                                    <Download className="w-4 h-4" />
-                                    <span>Download Dispatch PDF Again</span>
-                                </a>
+                                    {retryingPdf ? <Loader2 className="w-4 h-4 animate-spin" /> : <Download className="w-4 h-4" />}
+                                    <span>
+                                        {retryingPdf
+                                            ? 'Compiling Dispatch PDF...'
+                                            : generatedResult.pdfError
+                                              ? 'Retry Complete Dispatch PDF Download'
+                                              : 'Download Dispatch PDF Again'}
+                                    </span>
+                                </button>
 
                                 {generatedResult.orderIds && generatedResult.orderIds.length > 0 && (
                                     <a

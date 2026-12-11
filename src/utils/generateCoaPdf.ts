@@ -563,16 +563,42 @@ async function renderOrderPageToPdfWithBrowser(
         // Primary path: load the exact live /orders/[id]/coa page from the app
         if (baseUrl && ord.id) {
             try {
+                const coaUrl = `${baseUrl.replace(/\/+$/, '')}/orders/${ord.id}/coa`;
                 if (cookieHeader) {
-                    await page.setExtraHTTPHeaders({ cookie: cookieHeader });
+                    try {
+                        const targetHost = new URL(coaUrl).hostname;
+                        const parsedCookies = cookieHeader
+                            .split(';')
+                            .map((part) => {
+                                const eqIdx = part.indexOf('=');
+                                if (eqIdx <= 0) return null;
+                                return {
+                                    name: part.slice(0, eqIdx).trim(),
+                                    value: part.slice(eqIdx + 1).trim(),
+                                    domain: targetHost,
+                                    path: '/',
+                                };
+                            })
+                            .filter((c): c is { name: string; value: string; domain: string; path: string } => Boolean(c && c.name));
+                        if (parsedCookies.length > 0) {
+                            await page.setCookie(...parsedCookies);
+                        }
+                    } catch {
+                        // Continue without scoped cookies if header parsing fails
+                    }
                 }
 
-                const coaUrl = `${baseUrl.replace(/\/+$/, '')}/orders/${ord.id}/coa`;
-                await page.goto(coaUrl, { waitUntil: 'networkidle2', timeout: 14000 });
+                await page.goto(coaUrl, { waitUntil: 'domcontentloaded', timeout: 14000 });
 
-                // Guard against redirects (e.g. Vercel preview auth or unexpected error page)
-                await page.waitForSelector('.coa-container', { timeout: 10000 });
+                // Guard against redirects (e.g. Vercel preview auth or unexpected error page) and wait for Supabase data mount
+                await page.waitForSelector('.coa-container', { timeout: 12000 });
                 await page.evaluate(async () => {
+                    await Promise.allSettled([
+                        document.fonts.load('400 36px "Herr Von Muellerhoff"'),
+                        document.fonts.load('400 13px "Montserrat"'),
+                        document.fonts.load('600 13px "Montserrat"'),
+                        document.fonts.load('700 13px "Montserrat"'),
+                    ]);
                     await document.fonts.ready;
                     await Promise.all(
                         Array.from(document.images).map((img) =>

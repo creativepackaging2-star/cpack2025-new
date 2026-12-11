@@ -1815,6 +1815,7 @@ function OrdersList() {
             <GenerateDocsModal
                 isOpen={showGenerateDocsModal}
                 onClose={() => setShowGenerateDocsModal(false)}
+                onOrdersChanged={fetchOrders}
             />
 
             {/* Floating Undo Toast Notification */}

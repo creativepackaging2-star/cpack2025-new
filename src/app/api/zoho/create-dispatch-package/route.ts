@@ -61,6 +61,7 @@ export async function POST(req: NextRequest) {
             procQty = 1,
             procAmount = 0,
             procName = 'Label Processing Charges',
+            createOnly = false,
         } = body;
 
         if (!orderIds || orderIds.length === 0) {
@@ -267,12 +268,14 @@ export async function POST(req: NextRequest) {
             invoiceViewUrl = createData.invoice.invoice_url;
             finalInvoiceNumber = createData.invoice.invoice_number || finalInvoiceNumber;
 
-            // Fetch the official 1-page PDF directly from Zoho Books
-            const pdfFetchRes = await fetch(`https://www.zohoapis.com/books/v3/invoices/${zohoInvoiceId}?organization_id=${zohoOrgId}&accept=pdf`, {
-                headers: { 'Authorization': `Zoho-oauthtoken ${accessToken}` }
-            });
-            if (pdfFetchRes.ok) {
-                officialInvoicePdfBuffer = Buffer.from(await pdfFetchRes.arrayBuffer());
+            // Fetch the official PDF only when compiling inline in a single pass
+            if (!createOnly) {
+                const pdfFetchRes = await fetch(`https://www.zohoapis.com/books/v3/invoices/${zohoInvoiceId}?organization_id=${zohoOrgId}&accept=pdf`, {
+                    headers: { 'Authorization': `Zoho-oauthtoken ${accessToken}` }
+                });
+                if (pdfFetchRes.ok) {
+                    officialInvoicePdfBuffer = Buffer.from(await pdfFetchRes.arrayBuffer());
+                }
             }
         }
 
@@ -323,6 +326,39 @@ export async function POST(req: NextRequest) {
             markInvoicesCacheDirty();
         }
 
+        const apiDownloadUrl = `/api/invoices/download?invoiceNumber=${encodeURIComponent(finalInvoiceNumber.trim())}`;
+        const invoicePayload = {
+            invoice_number: finalInvoiceNumber,
+            date: new Date().toISOString().slice(0, 10),
+            customer_name: orders[0]?.customer_name || 'BDR Pharmaceuticals International Pvt. Ltd.',
+            delivery_address: orders[0]?.delivery_address || '',
+            company: isPackaging ? 'Creative Packaging' : 'Creative Printers',
+            orders: orders.map((o: any) => ({
+                id: o.id,
+                product_name: o.product_name,
+                qty_delivered: o.qty_delivered || o.quantity,
+                packing_detail: o.packing_detail,
+            })),
+            pdf_available: !createOnly || isEnterprise,
+            pdf_url: apiDownloadUrl,
+            po_number: poNumber,
+            total_boxes: noOfBoxes,
+        };
+
+        // Phase 1 fast return for Zoho invoices so PDF compilation runs in its own timeout budget
+        if (createOnly && !isEnterprise) {
+            return NextResponse.json({
+                success: true,
+                orderIds,
+                invoiceNumber: finalInvoiceNumber,
+                invoiceId: zohoInvoiceId,
+                invoiceUrl: invoiceViewUrl,
+                downloadUrl: apiDownloadUrl,
+                invoice: invoicePayload,
+                message: `Invoice ${finalInvoiceNumber} created in Zoho Books and orders updated.`,
+            });
+        }
+
         // 3. Build Unified 3-Copy Invoices + Client COAs Package
         const mergedDoc = await PDFDocument.create();
 
@@ -353,7 +389,6 @@ export async function POST(req: NextRequest) {
         const encodedBase64 = `data:application/pdf;base64,${Buffer.from(finalPdfBytes).toString('base64')}`;
         const finalPdfBase64 = encodedBase64.length <= 3_800_000 ? encodedBase64 : undefined;
         const publicFileName = `Dispatch_Documents_${finalInvoiceNumber.trim()}.pdf`;
-        const apiDownloadUrl = `/api/invoices/download?invoiceNumber=${encodeURIComponent(finalInvoiceNumber.trim())}`;
 
         // Safe file writing (optional local cache, ignored if filesystem is read-only)
         try {
@@ -381,23 +416,7 @@ export async function POST(req: NextRequest) {
             invoiceUrl: invoiceViewUrl,
             downloadUrl: apiDownloadUrl,
             ...(finalPdfBase64 ? { pdfBase64: finalPdfBase64 } : {}),
-            invoice: {
-                invoice_number: finalInvoiceNumber,
-                date: new Date().toISOString().slice(0, 10),
-                customer_name: orders[0]?.customer_name || 'BDR Pharmaceuticals International Pvt. Ltd.',
-                delivery_address: orders[0]?.delivery_address || '',
-                company: isPackaging ? 'Creative Packaging' : 'Creative Printers',
-                orders: orders.map((o: any) => ({
-                    id: o.id,
-                    product_name: o.product_name,
-                    qty_delivered: o.qty_delivered || o.quantity,
-                    packing_detail: o.packing_detail,
-                })),
-                pdf_available: true,
-                pdf_url: apiDownloadUrl,
-                po_number: poNumber,
-                total_boxes: noOfBoxes,
-            },
+            invoice: invoicePayload,
             message: `Invoice ${finalInvoiceNumber} created in Zoho Books and unified 3-copy + COA package compiled!`,
         });
 

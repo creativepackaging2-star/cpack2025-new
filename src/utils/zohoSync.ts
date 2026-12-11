@@ -188,10 +188,10 @@ export async function fetchZohoInvoiceDetail(
     return null;
 }
 
-export async function findZohoInvoiceByNumber(
+export async function findZohoInvoiceSummaryByNumber(
     invoiceNumber: string,
     accessToken: string
-): Promise<{ orgId: string; summary: ZohoInvoiceSummary; detail: ZohoInvoiceDetail } | null> {
+): Promise<{ orgId: string; summary: ZohoInvoiceSummary } | null> {
     const trimmed = (invoiceNumber || '').trim();
     if (!trimmed || trimmed.toUpperCase().startsWith('P-')) return null;
 
@@ -211,16 +211,26 @@ export async function findZohoInvoiceByNumber(
             const searchData = await searchRes.json();
             const match = searchData.invoices?.[0] as ZohoInvoiceSummary | undefined;
             if (match?.invoice_id) {
-                const detail = await fetchZohoInvoiceDetail(org.id, match.invoice_id, accessToken);
-                if (detail) {
-                    return { orgId: org.id, summary: match, detail };
-                }
+                return { orgId: org.id, summary: match };
             }
         } catch (err) {
             console.warn(`Failed looking up ${trimmed} in org ${org.company}:`, err);
         }
     }
     return null;
+}
+
+export async function findZohoInvoiceByNumber(
+    invoiceNumber: string,
+    accessToken: string
+): Promise<{ orgId: string; summary: ZohoInvoiceSummary; detail: ZohoInvoiceDetail } | null> {
+    const found = await findZohoInvoiceSummaryByNumber(invoiceNumber, accessToken);
+    if (!found) return null;
+
+    const detail = await fetchZohoInvoiceDetail(found.orgId, found.summary.invoice_id, accessToken);
+    if (!detail) return null;
+
+    return { orgId: found.orgId, summary: found.summary, detail };
 }
 
 export function invalidateLocalPublicDispatchPdf(invoiceNumber: string): void {
@@ -237,6 +247,39 @@ export function invalidateLocalPublicDispatchPdf(invoiceNumber: string): void {
     } catch {
         // Ignore on read-only serverless filesystems
     }
+}
+
+export async function getZohoSyncSnapshotByInvoiceNumber(
+    invoiceNumber: string
+): Promise<ZohoInvoiceSyncSnapshot | undefined> {
+    const trimmed = (invoiceNumber || '').trim();
+    if (!trimmed) return undefined;
+    try {
+        const safeInv = trimmed.replace(/[%_\\"]/g, '');
+        const { data } = await supabase
+            .from('paper_transactions')
+            .select('id, notes')
+            .eq('tx_type', SYNC_META_TX_TYPE)
+            .eq('reference', SYNC_META_REFERENCE)
+            .ilike('notes', `%"invoiceNumber":"${safeInv}"%`)
+            .order('created_at', { ascending: false })
+            .limit(5);
+
+        for (const row of data || []) {
+            if (!row.notes) continue;
+            try {
+                const parsed = JSON.parse(row.notes) as ZohoInvoiceSyncSnapshot;
+                if (parsed?.invoiceNumber === trimmed) {
+                    return { ...parsed, rowId: String(row.id) };
+                }
+            } catch {
+                // Skip invalid entries
+            }
+        }
+    } catch (err) {
+        console.warn(`Could not read Zoho sync snapshot for ${trimmed}:`, err);
+    }
+    return undefined;
 }
 
 export async function listZohoSyncSnapshots(): Promise<Map<string, ZohoInvoiceSyncSnapshot>> {
@@ -535,17 +578,21 @@ export async function reconcileZohoInvoiceWithOrders(params: {
     }
 
     // Pass 2: deterministic Material Code / Name / Category / Rate / Qty matching for unmapped orders
-    const remainingToScore = unmatchedOrders.filter((ord) => {
-        const mapped = snapMapByOrderId.get(ord.id);
-        return !mapped?.zohoLineItemId;
-    });
-    const explicitlyMissingById = unmatchedOrders.filter((ord) => Boolean(snapMapByOrderId.get(ord.id)?.zohoLineItemId));
+    // Orders whose old zohoLineItemId disappeared (e.g. deleted & re-added in Zoho) must clear a strict score (>= 110)
+    // so genuine deletions stay unlinked while re-added identical lines self-heal.
+    const hadExplicitLineId = new Set<number>();
+    for (const ord of unmatchedOrders) {
+        if (snapMapByOrderId.get(ord.id)?.zohoLineItemId) {
+            hadExplicitLineId.add(ord.id);
+        }
+    }
 
     const scoredCandidates: { ord: OrderRowForSync; idx: number; score: number }[] = [];
-    for (const ord of remainingToScore) {
+    for (const ord of unmatchedOrders) {
+        const minScore = hadExplicitLineId.has(ord.id) ? 110 : 45;
         for (const idx of availableLineIdx) {
             const sc = scoreOrderToZohoLine(ord, zLines[idx]);
-            if (sc >= 45) {
+            if (sc >= minScore) {
                 scoredCandidates.push({ ord, idx, score: sc });
             }
         }
@@ -562,9 +609,9 @@ export async function reconcileZohoInvoiceWithOrders(params: {
         matchedPairs.push({ ord: cand.ord, zLine: zLines[cand.idx] });
     }
 
-    // Pass 3: unique-category + residual pairing when an un-snapshotted invoice still has spare Zoho lines
+    // Pass 3: unique-category + residual pairing only for orders without a stale explicit ID when an un-snapshotted invoice has spare lines
     if (availableLineIdx.size > 0) {
-        const stillUnmatched = remainingToScore.filter((ord) => !matchedOrderSet.has(ord.id));
+        const stillUnmatched = unmatchedOrders.filter((ord) => !matchedOrderSet.has(ord.id) && !hadExplicitLineId.has(ord.id));
         if (stillUnmatched.length > 0 && availableLineIdx.size >= stillUnmatched.length) {
             // Pair same-category orders first
             for (const ord of stillUnmatched) {
@@ -580,7 +627,7 @@ export async function reconcileZohoInvoiceWithOrders(params: {
             }
             // If exact line counts match and still 1+ leftover (e.g. category mismatch), pair best residual
             if (!existingSnap && zLines.length >= localOrders.length) {
-                for (const ord of remainingToScore.filter((o) => !matchedOrderSet.has(o.id))) {
+                for (const ord of unmatchedOrders.filter((o) => !matchedOrderSet.has(o.id) && !hadExplicitLineId.has(o.id))) {
                     const anyIdx = Array.from(availableLineIdx)[0];
                     if (anyIdx !== undefined) {
                         matchedOrderSet.add(ord.id);
@@ -592,13 +639,11 @@ export async function reconcileZohoInvoiceWithOrders(params: {
         }
     }
 
-    const toUnlinkRaw = [
-        ...explicitlyMissingById,
-        ...remainingToScore.filter((ord) => !matchedOrderSet.has(ord.id)),
-    ];
+    const toUnlinkRaw = unmatchedOrders.filter((ord) => !matchedOrderSet.has(ord.id));
+    const unlinkedOldLineIds = toUnlinkRaw.some((ord) => hadExplicitLineId.has(ord.id));
 
     // CRITICAL GUARD:
-    // - With a saved snapshot: unlink only explicit missing zohoLineItemIds or confirmed unmatched orders when safe.
+    // - With a saved snapshot: unlink only explicit missing zohoLineItemIds (unmatched by strict Pass 2) or confirmed unmatched orders when safe.
     // - Without a saved snapshot: NEVER unlink unless Zoho genuinely has fewer line items than localOrders (or empty).
     let toUnlink = toUnlinkRaw;
     if (!existingSnap && zLines.length > 0) {
@@ -612,7 +657,7 @@ export async function reconcileZohoInvoiceWithOrders(params: {
 
     const safeToUnlink =
         toUnlink.length > 0 &&
-        (matchedPairs.length > 0 || zLines.length === 0 || explicitlyMissingById.length > 0);
+        (matchedPairs.length > 0 || zLines.length === 0 || unlinkedOldLineIds);
 
     if (safeToUnlink) {
         for (const ord of toUnlink) {
