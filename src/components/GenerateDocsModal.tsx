@@ -347,7 +347,12 @@ export default function GenerateDocsModal({ isOpen, onClose, onOrdersChanged }: 
         setShowProcessingChargeStep(true);
     };
 
-    const downloadDispatchPdf = async (downloadUrl: string, invoiceNumber: string, fallbackBase64?: string) => {
+    const downloadDispatchPdf = async (
+        downloadUrl: string,
+        invoiceNumber: string,
+        fallbackBase64?: string,
+        forceRefresh = true
+    ) => {
         if (fallbackBase64) {
             const link = document.createElement('a');
             link.href = fallbackBase64;
@@ -358,7 +363,9 @@ export default function GenerateDocsModal({ isOpen, onClose, onOrdersChanged }: 
             return;
         }
 
-        const pdfUrl = downloadUrl.includes('?') ? `${downloadUrl}&refresh=true` : `${downloadUrl}?refresh=true`;
+        const pdfUrl = forceRefresh
+            ? (downloadUrl.includes('?') ? `${downloadUrl}&refresh=true` : `${downloadUrl}?refresh=true`)
+            : downloadUrl;
         const pdfRes = await fetch(pdfUrl);
         if (!pdfRes.ok) {
             const errText = await pdfRes.text().catch(() => '');
@@ -390,7 +397,12 @@ export default function GenerateDocsModal({ isOpen, onClose, onOrdersChanged }: 
         if (!generatedResult || retryingPdf) return;
         setRetryingPdf(true);
         try {
-            await downloadDispatchPdf(generatedResult.downloadUrl, generatedResult.invoiceNumber);
+            await downloadDispatchPdf(
+                generatedResult.downloadUrl,
+                generatedResult.invoiceNumber,
+                generatedResult.pdfBase64,
+                Boolean(generatedResult.pdfError)
+            );
             setGeneratedResult(prev => (prev ? { ...prev, pdfError: undefined } : prev));
         } catch (err: unknown) {
             const rawMsg = err instanceof Error ? err.message : '';

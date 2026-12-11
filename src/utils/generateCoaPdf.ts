@@ -3,63 +3,21 @@ import type { SupabaseClient } from '@supabase/supabase-js';
 import fs from 'fs';
 import path from 'path';
 import puppeteer, { type Browser } from 'puppeteer-core';
+import {
+    type CoaOrderData,
+    ORDER_COA_SELECT_QUERY,
+    generateBatchNoFromDate,
+    calculateBatchNo,
+    enrichOrderForCoa,
+} from './coaDataHelper';
 
-export interface CoaOrderData {
-    id?: number;
-    order_id?: string;
-    product_name?: string;
-    customer_name?: string;
-    delivery_address?: string;
-    delivery_date?: string;
-    order_date?: string;
-    quantity?: number;
-    qty_delivered?: number;
-    batch_no?: string;
-    invoice_no?: string;
-    artwork_code?: string;
-    specification?: string;
-    specs?: string;
-    gsm_value?: string;
-    construction?: string;
-    construction_type?: string;
-    dimension?: string;
-    category_name?: string;
-    folding?: string;
-    folding_dim?: string;
-    folding_dimension?: string;
-    from_our_company?: string;
-    pasting_type?: string;
-    paper_type_name?: string;
-    print_size?: string;
-    ink?: string;
-    plate_no?: string;
-    coating?: string;
-    special_effects?: string;
-    artwork_pdf?: string;
-    artwork_cdr?: string;
-    products?: {
-        id?: string;
-        product_name?: string;
-        artwork_code?: string;
-        dimension?: string;
-        folding?: string;
-        folding_dim?: string;
-        delivery_address_id?: number;
-        ink?: string;
-        plate_no?: string;
-        coating?: string;
-        special_effects?: string;
-        specs?: string;
-        artwork_pdf?: string;
-        artwork_cdr?: string;
-        specifications?: { name?: string } | null;
-        pasting?: { name?: string } | null;
-        constructions?: { name?: string } | null;
-        gsm?: { name?: string } | null;
-        paper_types?: { name?: string } | null;
-        sizes?: { name?: string } | null;
-    } | null;
-}
+export type { CoaOrderData };
+export {
+    ORDER_COA_SELECT_QUERY,
+    generateBatchNoFromDate,
+    calculateBatchNo,
+    enrichOrderForCoa,
+};
 
 export interface CoaCompanyConfig {
     name: string;
@@ -72,33 +30,6 @@ export interface CoaCompanyConfig {
     proprietor_label: string;
     logo_width: string;
 }
-
-/** Shared Supabase select fragment matching /orders/[id]/coa and /orders/summary/coa. */
-export const ORDER_COA_SELECT_QUERY = `
-    *,
-    products (
-        id,
-        product_name,
-        artwork_code,
-        dimension,
-        folding,
-        folding_dim,
-        delivery_address_id,
-        ink,
-        plate_no,
-        coating,
-        special_effects,
-        specs,
-        artwork_pdf,
-        artwork_cdr,
-        specifications!fk_specification (name),
-        pasting!fk_pasting (name),
-        constructions!fk_construction (name),
-        gsm!fk_gsm (name),
-        paper_types!fk_paper_type (name),
-        sizes!fk_size (name)
-    )
-`;
 
 export function getCompanyBranding(companyOrInvoice?: string): CoaCompanyConfig {
     const s = (companyOrInvoice || '').toLowerCase();
@@ -151,91 +82,6 @@ function getBase64DataUri(relativeFilePath: string): string {
         }
     } catch {}
     return '';
-}
-
-export function generateBatchNoFromDate(dateStr: string | null | undefined): string {
-    if (!dateStr) return '';
-    const date = new Date(dateStr);
-    if (isNaN(date.getTime())) return '';
-    const dd = String(date.getDate()).padStart(2, '0');
-    const mm = String(date.getMonth() + 1).padStart(2, '0');
-    const yy = String(date.getFullYear()).slice(-2);
-    return `${dd}${mm}${yy}`;
-}
-
-export function calculateBatchNo(pName: string, cName: string, dDate: string): string {
-    const datePart = generateBatchNoFromDate(dDate);
-    if (!datePart) return '';
-    const namePart = (pName || '').replace(/\s+/g, '').substring(0, 6).toUpperCase();
-    const catPart = (cName || 'X').substring(0, 1).toUpperCase();
-    return `${namePart}${datePart}${catPart}`;
-}
-
-/**
- * Applies the exact live Product Master & Delivery Address overrides used by
- * /orders/[id]/coa and /orders/summary/coa.
- */
-export async function enrichOrderForCoa<T extends CoaOrderData>(
-    ord: T,
-    supabaseClient?: SupabaseClient
-): Promise<T> {
-    const enriched: CoaOrderData = { ...ord };
-
-    if (enriched.products) {
-        const p = enriched.products;
-
-        if (p.product_name) enriched.product_name = p.product_name;
-        if (p.dimension) enriched.dimension = p.dimension;
-        if (p.artwork_code) enriched.artwork_code = p.artwork_code;
-        if (p.ink) enriched.ink = p.ink;
-        if (p.plate_no) enriched.plate_no = p.plate_no;
-        if (p.coating) enriched.coating = p.coating;
-        if (p.special_effects) enriched.special_effects = p.special_effects;
-        if (p.specs) enriched.specs = p.specs;
-        if (p.artwork_pdf) enriched.artwork_pdf = p.artwork_pdf;
-        if (p.artwork_cdr) enriched.artwork_cdr = p.artwork_cdr;
-
-        if (p.specifications?.name) enriched.specification = p.specifications.name;
-        if (p.pasting?.name) enriched.pasting_type = p.pasting.name;
-        if (p.constructions?.name) enriched.construction_type = p.constructions.name;
-        if (p.gsm?.name) enriched.gsm_value = p.gsm.name;
-        if (p.paper_types?.name) enriched.paper_type_name = p.paper_types.name;
-        if (p.sizes?.name) enriched.print_size = p.sizes.name;
-
-        if (!enriched.folding) enriched.folding = p.folding;
-        if (!enriched.folding_dim) enriched.folding_dim = p.folding_dim;
-
-        if (!enriched.delivery_address && p.delivery_address_id && supabaseClient) {
-            try {
-                const { data: addressData } = await supabaseClient
-                    .from('delivery_addresses')
-                    .select('name')
-                    .eq('id', p.delivery_address_id)
-                    .single();
-                if (addressData?.name) {
-                    enriched.delivery_address = addressData.name;
-                }
-            } catch {}
-        }
-    }
-
-    if (!enriched.delivery_date) {
-        enriched.delivery_date = new Date().toISOString().slice(0, 10);
-    }
-
-    if (!enriched.batch_no && enriched.product_name && enriched.delivery_date) {
-        enriched.batch_no = calculateBatchNo(
-            enriched.product_name,
-            enriched.category_name || '',
-            enriched.delivery_date
-        );
-    }
-
-    if (!enriched.customer_name || !String(enriched.customer_name).trim()) {
-        enriched.customer_name = 'BDR Pharmaceuticals International Pvt. Ltd.';
-    }
-
-    return enriched as T;
 }
 
 /** Extracts the request origin so headless Chrome can open the live /orders/[id]/coa route. */
@@ -547,6 +393,41 @@ async function launchCoaBrowser(): Promise<Browser> {
     });
 }
 
+const globalForCoaBrowser = globalThis as unknown as {
+    __cpackCoaBrowserPromise?: Promise<Browser> | null;
+};
+
+async function getSharedCoaBrowser(): Promise<Browser> {
+    if (globalForCoaBrowser.__cpackCoaBrowserPromise) {
+        try {
+            const existing = await globalForCoaBrowser.__cpackCoaBrowserPromise;
+            if (existing.connected) {
+                return existing;
+            }
+        } catch {
+            // Relaunch if the cached launch failed or browser crashed
+        }
+        globalForCoaBrowser.__cpackCoaBrowserPromise = null;
+    }
+
+    const promise = launchCoaBrowser();
+    globalForCoaBrowser.__cpackCoaBrowserPromise = promise;
+    try {
+        const browser = await promise;
+        browser.once('disconnected', () => {
+            if (globalForCoaBrowser.__cpackCoaBrowserPromise === promise) {
+                globalForCoaBrowser.__cpackCoaBrowserPromise = null;
+            }
+        });
+        return browser;
+    } catch (err) {
+        if (globalForCoaBrowser.__cpackCoaBrowserPromise === promise) {
+            globalForCoaBrowser.__cpackCoaBrowserPromise = null;
+        }
+        throw err;
+    }
+}
+
 async function renderOrderPageToPdfWithBrowser(
     browser: Browser,
     ord: CoaOrderData,
@@ -655,10 +536,9 @@ async function renderOrderPageToPdfWithBrowser(
  * Compiles COATemplate HTML into an A4 PDF Buffer via Puppeteer + Chromium.
  */
 export async function renderCoaHtmlToPdf(html: string): Promise<Buffer> {
-    let browser: Browser | null = null;
+    const browser = await getSharedCoaBrowser();
+    const page = await browser.newPage();
     try {
-        browser = await launchCoaBrowser();
-        const page = await browser.newPage();
         await page.setViewport({ width: 1200, height: 1600 });
         await page.setContent(html, { waitUntil: 'networkidle0', timeout: 15000 });
         await page.evaluate(async () => {
@@ -673,7 +553,7 @@ export async function renderCoaHtmlToPdf(html: string): Promise<Buffer> {
         });
         return Buffer.from(pdfBytes);
     } finally {
-        if (browser) await browser.close().catch(() => {});
+        await page.close().catch(() => {});
     }
 }
 
@@ -701,68 +581,64 @@ export async function appendCoasToMergedDoc(
 
     let browser: Browser | null = null;
     try {
-        browser = await launchCoaBrowser();
+        browser = await getSharedCoaBrowser();
     } catch (launchErr) {
         console.warn('Headless Chromium launch failed, falling back to emergency pdf-lib drawer:', launchErr);
     }
 
-    try {
-        const entries = enrichedOrders.map((ord) => ({
-            ord,
-            brand:
-                typeof options.companyOrConfig === 'object' && options.companyOrConfig !== null
-                    ? options.companyOrConfig
-                    : getCompanyBranding(options.companyOrConfig || ord.from_our_company || ord.invoice_no),
-        }));
-        const renderedBuffers: (Buffer | null)[] = new Array(entries.length).fill(null);
+    const entries = enrichedOrders.map((ord) => ({
+        ord,
+        brand:
+            typeof options.companyOrConfig === 'object' && options.companyOrConfig !== null
+                ? options.companyOrConfig
+                : getCompanyBranding(options.companyOrConfig || ord.from_our_company || ord.invoice_no),
+    }));
+    const renderedBuffers: (Buffer | null)[] = new Array(entries.length).fill(null);
 
-        if (browser) {
-            const CONCURRENCY = 4;
-            for (let i = 0; i < entries.length; i += CONCURRENCY) {
-                const chunk = entries.slice(i, i + CONCURRENCY);
-                const chunkBuffers = await Promise.all(
-                    chunk.map(async ({ ord, brand }) => {
-                        try {
-                            return await renderOrderPageToPdfWithBrowser(
-                                browser!,
-                                ord,
-                                brand,
-                                options.baseUrl,
-                                options.cookieHeader
-                            );
-                        } catch (renderErr) {
-                            console.warn(`Puppeteer COA render failed for order ${ord.id}, using emergency fallback:`, renderErr);
-                            return null;
-                        }
-                    })
-                );
-                chunkBuffers.forEach((buf, offset) => {
-                    renderedBuffers[i + offset] = buf;
-                });
+    if (browser) {
+        const CONCURRENCY = 6;
+        for (let i = 0; i < entries.length; i += CONCURRENCY) {
+            const chunk = entries.slice(i, i + CONCURRENCY);
+            const chunkBuffers = await Promise.all(
+                chunk.map(async ({ ord, brand }) => {
+                    try {
+                        return await renderOrderPageToPdfWithBrowser(
+                            browser!,
+                            ord,
+                            brand,
+                            options.baseUrl,
+                            options.cookieHeader
+                        );
+                    } catch (renderErr) {
+                        console.warn(`Puppeteer COA render failed for order ${ord.id}, using emergency fallback:`, renderErr);
+                        return null;
+                    }
+                })
+            );
+            chunkBuffers.forEach((buf, offset) => {
+                renderedBuffers[i + offset] = buf;
+            });
+        }
+    }
+
+    for (let idx = 0; idx < entries.length; idx++) {
+        const { ord, brand } = entries[idx];
+        const pdfBuffer = renderedBuffers[idx];
+
+        if (pdfBuffer) {
+            try {
+                const coaDoc = await PDFDocument.load(pdfBuffer);
+                const pageCount = coaDoc.getPageCount();
+                const indices = Array.from({ length: Math.min(pageCount, 1) }, (_, pageIdx) => pageIdx);
+                const copied = await mergedDoc.copyPages(coaDoc, indices);
+                copied.forEach((p) => mergedDoc.addPage(p));
+                continue;
+            } catch (mergeErr) {
+                console.warn(`Failed to merge rendered COA PDF for order ${ord.id}, using emergency fallback:`, mergeErr);
             }
         }
 
-        for (let idx = 0; idx < entries.length; idx++) {
-            const { ord, brand } = entries[idx];
-            const pdfBuffer = renderedBuffers[idx];
-
-            if (pdfBuffer) {
-                try {
-                    const coaDoc = await PDFDocument.load(pdfBuffer);
-                    const pageCount = coaDoc.getPageCount();
-                    const indices = Array.from({ length: Math.min(pageCount, 1) }, (_, pageIdx) => pageIdx);
-                    const copied = await mergedDoc.copyPages(coaDoc, indices);
-                    copied.forEach((p) => mergedDoc.addPage(p));
-                    continue;
-                } catch (mergeErr) {
-                    console.warn(`Failed to merge rendered COA PDF for order ${ord.id}, using emergency fallback:`, mergeErr);
-                }
-            }
-
-            await fallbackDrawCoa(mergedDoc, ord, brand);
-        }
-    } finally {
-        if (browser) await browser.close().catch(() => {});
+        await fallbackDrawCoa(mergedDoc, ord, brand);
     }
 }
 

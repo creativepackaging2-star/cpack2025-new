@@ -13,6 +13,7 @@ import {
 } from '@/utils/generateCoaPdf';
 import { resolveZohoAddress } from '@/utils/zohoAddressHelper';
 import {
+    getZohoAccessToken,
     saveZohoSyncSnapshot,
     markInvoicesCacheDirty,
     ZohoSyncedLineMap,
@@ -68,11 +69,15 @@ export async function POST(req: NextRequest) {
             return NextResponse.json({ error: 'No orders selected.' }, { status: 400 });
         }
 
-        // 1. Fetch full order details including linked product master fields for COAs
-        const { data: orders, error: ordErr } = await supabase
-            .from('orders')
-            .select(ORDER_COA_SELECT_QUERY)
-            .in('id', orderIds);
+        // 1. Fetch full order details and Zoho OAuth token in parallel
+        const [ordRes, cachedAccessToken] = await Promise.all([
+            supabase
+                .from('orders')
+                .select(ORDER_COA_SELECT_QUERY)
+                .in('id', orderIds),
+            getZohoAccessToken(),
+        ]);
+        const { data: orders, error: ordErr } = ordRes;
 
         if (ordErr || !orders || orders.length === 0) {
             return NextResponse.json({ error: ordErr?.message || 'Failed to fetch orders.' }, { status: 400 });
@@ -97,11 +102,7 @@ export async function POST(req: NextRequest) {
             }
         }
 
-        // Credentials
-        const zohoClientId = process.env.ZOHO_CLIENT_ID || '1000.KQGYJ0LFL0T9WADU4SCLRN3EW2QQIK';
-        const zohoClientSecret = process.env.ZOHO_CLIENT_SECRET || '4830f463f279d0aa784dcede69553d81307437d76d';
         const zohoOrgId = isPackaging ? '649079892' : '651108650';
-        const zohoRefreshToken = process.env.ZOHO_REFRESH_TOKEN || '1000.a1389a71ee7491506a5800d9ddcb7c44.fcdb49d63bcba81f27489c06e92d1d7c';
 
         let finalInvoiceNumber = '';
         let zohoInvoiceId = '';
@@ -114,12 +115,7 @@ export async function POST(req: NextRequest) {
             // Enterprise: handle locally
             finalInvoiceNumber = `P-2627-${Date.now().toString().slice(-4)}`;
         } else {
-            // Zoho Books OAuth token
-            const tokenRes = await fetch(`https://accounts.zoho.com/oauth/v2/token?refresh_token=${zohoRefreshToken}&client_id=${zohoClientId}&client_secret=${zohoClientSecret}&grant_type=refresh_token`, {
-                method: 'POST'
-            });
-            const tokenData = await tokenRes.json();
-            const accessToken = tokenData.access_token;
+            const accessToken = cachedAccessToken;
             if (!accessToken) throw new Error('Failed to obtain Zoho access token');
 
             // Find next safe invoice number
@@ -279,54 +275,71 @@ export async function POST(req: NextRequest) {
             }
         }
 
-        // 2. Update all selected orders in Supabase in parallel
+        // 2. Update all selected orders and save sync snapshot in Supabase concurrently
         const invoiceDateIso = formatDateForZoho('');
-        await Promise.all(
-            orders.map((ord) => {
-                const finalDelivDate = ord.delivery_date || invoiceDateIso;
-                const finalBatchNo = ord.batch_no || calculateBatchNo(ord.product_name, ord.category_name || '', finalDelivDate);
-                ord.invoice_no = finalInvoiceNumber;
-                ord.delivery_date = finalDelivDate;
-                ord.batch_no = finalBatchNo;
+        const orderUpdatePromises = orders.map((ord) => {
+            const finalDelivDate = ord.delivery_date || invoiceDateIso;
+            const finalBatchNo = ord.batch_no || calculateBatchNo(ord.product_name, ord.category_name || '', finalDelivDate);
+            ord.invoice_no = finalInvoiceNumber;
+            ord.delivery_date = finalDelivDate;
+            ord.batch_no = finalBatchNo;
 
-                return supabase
-                    .from('orders')
-                    .update({
-                        invoice_no: finalInvoiceNumber,
-                        delivery_date: finalDelivDate,
-                        batch_no: finalBatchNo,
-                        status: 'Complete'
-                    })
-                    .eq('id', ord.id);
-            })
-        );
+            return supabase
+                .from('orders')
+                .update({
+                    invoice_no: finalInvoiceNumber,
+                    delivery_date: finalDelivDate,
+                    batch_no: finalBatchNo,
+                    status: 'Complete'
+                })
+                .eq('id', ord.id);
+        });
 
+        const snapshotPromise =
+            !isEnterprise && zohoInvoiceId
+                ? (() => {
+                      const mappedItems: ZohoSyncedLineMap[] = orders.map((ord, idx) => {
+                          const poInfo = parseOrderPoInfo(ord.remarks, ord.rate);
+                          return {
+                              orderId: Number(ord.id),
+                              zohoLineItemId: zohoCreatedLineItems[idx]?.line_item_id
+                                  ? String(zohoCreatedLineItems[idx].line_item_id)
+                                  : undefined,
+                              productName: ord.product_name || '',
+                              materialCode: poInfo.materialCode,
+                              qty: Number(ord.qty_delivered || ord.quantity || 0),
+                              rate: Number(poInfo.isTagged && poInfo.rate ? poInfo.rate : ord.rate || 0),
+                          };
+                      });
+                      markInvoicesCacheDirty();
+                      return saveZohoSyncSnapshot(
+                          {
+                              invoiceNumber: finalInvoiceNumber,
+                              zohoId: String(zohoInvoiceId),
+                              orgId: zohoOrgId,
+                              lastModifiedTime: zohoLastModifiedTime,
+                              updatedAt: new Date().toISOString(),
+                              items: mappedItems,
+                          },
+                          undefined,
+                          { skipLookup: true }
+                      );
+                  })()
+                : Promise.resolve();
+
+        await Promise.all([...orderUpdatePromises, snapshotPromise]);
+
+        const downloadParams = new URLSearchParams({
+            invoiceNumber: finalInvoiceNumber.trim(),
+        });
         if (!isEnterprise && zohoInvoiceId) {
-            const mappedItems: ZohoSyncedLineMap[] = orders.map((ord, idx) => {
-                const poInfo = parseOrderPoInfo(ord.remarks, ord.rate);
-                return {
-                    orderId: Number(ord.id),
-                    zohoLineItemId: zohoCreatedLineItems[idx]?.line_item_id
-                        ? String(zohoCreatedLineItems[idx].line_item_id)
-                        : undefined,
-                    productName: ord.product_name || '',
-                    materialCode: poInfo.materialCode,
-                    qty: Number(ord.qty_delivered || ord.quantity || 0),
-                    rate: Number(poInfo.isTagged && poInfo.rate ? poInfo.rate : ord.rate || 0),
-                };
-            });
-            await saveZohoSyncSnapshot({
-                invoiceNumber: finalInvoiceNumber,
-                zohoId: String(zohoInvoiceId),
-                orgId: zohoOrgId,
-                lastModifiedTime: zohoLastModifiedTime,
-                updatedAt: new Date().toISOString(),
-                items: mappedItems,
-            });
-            markInvoicesCacheDirty();
+            downloadParams.set('zohoId', String(zohoInvoiceId));
+            downloadParams.set('orgId', zohoOrgId);
+            if (zohoLastModifiedTime) {
+                downloadParams.set('lastMod', zohoLastModifiedTime);
+            }
         }
-
-        const apiDownloadUrl = `/api/invoices/download?invoiceNumber=${encodeURIComponent(finalInvoiceNumber.trim())}`;
+        const apiDownloadUrl = `/api/invoices/download?${downloadParams.toString()}`;
         const invoicePayload = {
             invoice_number: finalInvoiceNumber,
             date: new Date().toISOString().slice(0, 10),

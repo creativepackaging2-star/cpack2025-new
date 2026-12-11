@@ -10,6 +10,9 @@ export async function GET(req: NextRequest) {
         const { searchParams } = new URL(req.url);
         const invoiceNumber = searchParams.get('invoiceNumber');
         const refresh = searchParams.get('refresh') === 'true';
+        const zohoId = searchParams.get('zohoId') || undefined;
+        const orgId = searchParams.get('orgId') || undefined;
+        const lastMod = searchParams.get('lastMod') || undefined;
 
         if (!invoiceNumber) {
             return NextResponse.json({ error: 'Invoice number is required' }, { status: 400 });
@@ -19,6 +22,9 @@ export async function GET(req: NextRequest) {
             baseUrl: getRequestOrigin(req),
             cookieHeader: req.headers.get('cookie') || undefined,
             useDiskCache: !refresh,
+            zohoId,
+            orgId,
+            lastModifiedTime: lastMod,
         });
 
         if (!result) {
@@ -31,8 +37,9 @@ export async function GET(req: NextRequest) {
                 'Content-Disposition': `attachment; filename="${result.fileName}"`,
             },
         });
-    } catch (err: any) {
+    } catch (err: unknown) {
+        const message = err instanceof Error ? err.message : 'Failed to download dispatch package';
         console.error('Error generating download package:', err);
-        return NextResponse.json({ error: err.message || 'Failed to download dispatch package' }, { status: 500 });
+        return NextResponse.json({ error: message }, { status: 500 });
     }
 }

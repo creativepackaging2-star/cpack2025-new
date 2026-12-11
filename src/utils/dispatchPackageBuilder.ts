@@ -19,13 +19,27 @@ export interface CompilePackageOptions {
     baseUrl?: string;
     cookieHeader?: string;
     useDiskCache?: boolean;
+    zohoId?: string;
+    orgId?: string;
+    lastModifiedTime?: string;
+}
+
+const globalForPdfCache = globalThis as unknown as {
+    __cpackDispatchPdfCache?: Map<string, { buffer: Buffer; fileName: string; key: string }>;
+};
+
+function getWarmPdfCache(): Map<string, { buffer: Buffer; fileName: string; key: string }> {
+    if (!globalForPdfCache.__cpackDispatchPdfCache) {
+        globalForPdfCache.__cpackDispatchPdfCache = new Map();
+    }
+    return globalForPdfCache.__cpackDispatchPdfCache;
 }
 
 /**
  * Resolves an existing Dispatch Documents PDF for an invoice number:
- * 1. Returns cached PDF from public/downloads or C:\Users\Admin\Downloads if present.
+ * 1. Returns cached PDF from warm memory, public/downloads, or C:\Users\Admin\Downloads if present.
  * 2. Otherwise fetches the official Tax Invoice from Zoho Books (3 copies) and
- *    renders each linked order's exact COA from /orders/[id]/coa via headless Chromium.
+ *    renders each linked order's exact COA from /orders/[id]/coa via Chromium in parallel.
  */
 export async function compileDispatchPackageForInvoice(
     invoiceNumber: string,
@@ -66,69 +80,103 @@ export async function compileDispatchPackageForInvoice(
         return null;
     }
 
-    const [accessToken, existingSnap] = await Promise.all([
-        getZohoAccessToken(),
-        getZohoSyncSnapshotByInvoiceNumber(trimmed),
-    ]);
-    if (!accessToken) {
-        if (options.useDiskCache !== false) {
-            const cached = findCachedPdfOnDisk();
-            if (cached) return cached;
-        }
-        throw new Error('Failed to obtain Zoho access token');
-    }
-
-    const found = await findZohoInvoiceSummaryByNumber(trimmed, accessToken);
-    if (!found) {
-        return null;
-    }
-
-    const matchedOrgId = found.orgId;
-    const zohoInvoiceId = found.summary.invoice_id;
-    const zModStr = found.summary.last_modified_time || '';
-    const zModMs = zModStr ? Date.parse(zModStr) : 0;
-
-    // Ensure Supabase orders match Zoho's live line items before trusting any cached PDF or rendering COAs
+    let zohoInvoiceId = options.zohoId || '';
+    let matchedOrgId = options.orgId || '';
+    let zModStr = options.lastModifiedTime || '';
+    let accessToken: string | null = null;
     let reconciledChanged = false;
-    if (
-        !existingSnap ||
-        (zModStr && existingSnap.lastModifiedTime !== zModStr) ||
-        (found.summary.status || '').toLowerCase() === 'void'
-    ) {
-        const detail = await fetchZohoInvoiceDetail(matchedOrgId, zohoInvoiceId, accessToken);
-        if (detail) {
-            const rec = await reconcileZohoInvoiceWithOrders({
-                zohoDetail: detail,
-                orgId: matchedOrgId,
-                existingSnap,
-            });
-            reconciledChanged = rec.changed;
+
+    const hasFastHints = Boolean(zohoInvoiceId && matchedOrgId);
+
+    if (hasFastHints) {
+        accessToken = await getZohoAccessToken();
+        if (!accessToken) {
+            throw new Error('Failed to obtain Zoho access token');
+        }
+    } else {
+        const [token, existingSnap] = await Promise.all([
+            getZohoAccessToken(),
+            getZohoSyncSnapshotByInvoiceNumber(trimmed),
+        ]);
+        accessToken = token;
+        if (!accessToken) {
+            if (options.useDiskCache !== false) {
+                const cached = findCachedPdfOnDisk();
+                if (cached) return cached;
+            }
+            throw new Error('Failed to obtain Zoho access token');
+        }
+
+        const found = await findZohoInvoiceSummaryByNumber(trimmed, accessToken);
+        if (!found) {
+            return null;
+        }
+
+        matchedOrgId = found.orgId;
+        zohoInvoiceId = found.summary.invoice_id;
+        zModStr = found.summary.last_modified_time || '';
+
+        if (
+            !existingSnap ||
+            (zModStr && existingSnap.lastModifiedTime !== zModStr) ||
+            (found.summary.status || '').toLowerCase() === 'void'
+        ) {
+            const detail = await fetchZohoInvoiceDetail(matchedOrgId, zohoInvoiceId, accessToken);
+            if (detail) {
+                const rec = await reconcileZohoInvoiceWithOrders({
+                    zohoDetail: detail,
+                    orgId: matchedOrgId,
+                    existingSnap,
+                });
+                reconciledChanged = rec.changed;
+            }
         }
     }
 
+    const cacheKey = `${trimmed}:${zModStr || zohoInvoiceId}`;
+    const warmCache = getWarmPdfCache();
     if (options.useDiskCache !== false && !reconciledChanged) {
+        const memHit = warmCache.get(trimmed);
+        if (memHit && memHit.key === cacheKey) {
+            return { buffer: memHit.buffer, fileName: memHit.fileName };
+        }
+        const zModMs = zModStr ? Date.parse(zModStr) : 0;
         const freshCached = findCachedPdfOnDisk(zModMs);
         if (freshCached) {
             return freshCached;
         }
     }
 
-    const [pdfFetchRes, ordersRes] = await Promise.all([
-        fetch(
+    // Run Zoho Tax Invoice PDF download AND live /orders/[id]/coa COA rendering in parallel!
+    const zohoPdfPromise = (async () => {
+        const pdfFetchRes = await fetch(
             `https://www.zohoapis.com/books/v3/invoices/${zohoInvoiceId}?organization_id=${matchedOrgId}&accept=pdf`,
             { headers: { Authorization: `Zoho-oauthtoken ${accessToken}` } }
-        ),
-        supabase
+        );
+        if (!pdfFetchRes.ok) {
+            throw new Error(`Failed to download invoice PDF from Zoho: HTTP ${pdfFetchRes.status}`);
+        }
+        const officialPdfBuffer = Buffer.from(await pdfFetchRes.arrayBuffer());
+        return PDFDocument.load(officialPdfBuffer);
+    })();
+
+    const coasDocPromise = (async () => {
+        const { data: orders } = await supabase
             .from('orders')
             .select(ORDER_COA_SELECT_QUERY)
-            .eq('invoice_no', trimmed),
-    ]);
-    if (!pdfFetchRes.ok) {
-        throw new Error(`Failed to download invoice PDF from Zoho: HTTP ${pdfFetchRes.status}`);
-    }
+            .eq('invoice_no', trimmed);
 
-    const officialPdfBuffer = Buffer.from(await pdfFetchRes.arrayBuffer());
-    const zohoDoc = await PDFDocument.load(officialPdfBuffer);
+        const coaDoc = await PDFDocument.create();
+        await appendCoasToMergedDoc(coaDoc, orders || [], {
+            companyOrConfig: getCompanyBranding(trimmed),
+            baseUrl: options.baseUrl,
+            cookieHeader: options.cookieHeader,
+            supabaseClient: supabase,
+        });
+        return coaDoc;
+    })();
+
+    const [zohoDoc, coaDoc] = await Promise.all([zohoPdfPromise, coasDocPromise]);
 
     const mergedDoc = await PDFDocument.create();
     const zohoIndices = zohoDoc.getPageIndices();
@@ -137,18 +185,21 @@ export async function compileDispatchPackageForInvoice(
         copiedPages.forEach((p) => mergedDoc.addPage(p));
     }
 
-    const orders = ordersRes.data;
-
-    const brand = getCompanyBranding(trimmed);
-
-    await appendCoasToMergedDoc(mergedDoc, orders || [], {
-        companyOrConfig: brand,
-        baseUrl: options.baseUrl,
-        cookieHeader: options.cookieHeader,
-        supabaseClient: supabase,
-    });
+    const coaCount = coaDoc.getPageCount();
+    if (coaCount > 0) {
+        const copiedCoaPages = await mergedDoc.copyPages(coaDoc, coaDoc.getPageIndices());
+        copiedCoaPages.forEach((p) => mergedDoc.addPage(p));
+    }
 
     const finalBuffer = Buffer.from(await mergedDoc.save());
+
+    // Store in bounded warm RAM cache (max 12 PDFs)
+    warmCache.delete(trimmed);
+    warmCache.set(trimmed, { buffer: finalBuffer, fileName, key: cacheKey });
+    if (warmCache.size > 12) {
+        const oldestKey = warmCache.keys().next().value;
+        if (oldestKey) warmCache.delete(oldestKey);
+    }
 
     try {
         const publicDownloadsDir = path.resolve(process.cwd(), 'public', 'downloads');

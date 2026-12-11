@@ -312,11 +312,12 @@ export async function listZohoSyncSnapshots(): Promise<Map<string, ZohoInvoiceSy
 
 export async function saveZohoSyncSnapshot(
     snap: ZohoInvoiceSyncSnapshot,
-    existingRowId?: string
+    existingRowId?: string,
+    options: { skipLookup?: boolean } = {}
 ): Promise<void> {
     try {
         let targetRowId = existingRowId || snap.rowId;
-        if (!targetRowId) {
+        if (!targetRowId && !options.skipLookup) {
             const safeInv = snap.invoiceNumber.replace(/[%_\\"]/g, '');
             const { data: matchRows } = await supabase
                 .from('paper_transactions')
