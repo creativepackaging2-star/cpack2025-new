@@ -22,6 +22,8 @@ import {
 } from 'lucide-react';
 import PageHeader from '@/components/PageHeader';
 import Link from 'next/link';
+import { CartonTodoDashboard } from '@/components/todos/CartonTodoDashboard';
+import { isCartonOrder } from '@/utils/cartonTodoWorkflow';
 
 const SUPA_URL = process.env.NEXT_PUBLIC_SUPABASE_URL!;
 const SUPA_KEY = process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY!;
@@ -692,6 +694,7 @@ function GenerateModal({ onClose, onGenerate }: { onClose: () => void; onGenerat
 // ─── Main Page ────────────────────────────────────────────────────────────────
 
 export default function TodosPage() {
+    const [activeCategoryTab, setActiveCategoryTab] = useState<'cartons' | 'labels_inserts'>('cartons');
     const [todos, setTodos] = useState<TodoItem[]>([]);
     const [loading, setLoading] = useState(true);
     const [error, setError] = useState<string | null>(null);
@@ -721,11 +724,7 @@ export default function TodosPage() {
             // 2. Fetch todos from DB
             const todosData = await restFetch(`order_todos?select=*&order=order_id.desc,sort_order.asc`);
 
-            // 3. Process todos:
-            // - Exclude any task belonging to a completed order
-            // - For label category orders, only allow the 4 label task steps:
-            //   1. send for approval, 2. rec approval, 3. send for printing, 4. send box label
-            // - If ink is CMYK / standard, exclude ink tasks!
+            // 3. Process non-Carton todos (Cartons have their own dedicated workflow tab)
             const tasksToDeleteForCompleted: number[] = [];
             const validTodos: TodoItem[] = [];
 
@@ -737,6 +736,10 @@ export default function TodosPage() {
                 }
 
                 const ord = openOrdersMap.get(t.order_id);
+                if (ord && isCartonOrder(ord)) {
+                    return;
+                }
+
                 const isLabel = isLabelCategory(ord?.category_name, ord?.product_name || ord?.products?.product_name, ord?.products?.category_id);
 
                 if (isLabel) {
@@ -779,8 +782,10 @@ export default function TodosPage() {
     }, []);
 
     useEffect(() => {
-        fetchTodos();
-    }, [fetchTodos]);
+        if (activeCategoryTab === 'labels_inserts') {
+            fetchTodos();
+        }
+    }, [activeCategoryTab, fetchTodos]);
 
     const handleToggleDone = useCallback(async (id: number, done: boolean) => {
         setTodos(prev => prev.map(t => t.id === id ? { ...t, done } : t));
@@ -885,33 +890,72 @@ export default function TodosPage() {
                 title="To-Do"
                 icon={<CheckSquare className="w-6 h-6" />}
                 actions={
-                    <div className="flex items-center gap-2">
-                        <span className="text-xs font-bold text-slate-600 bg-slate-100 border border-slate-200 px-3 py-1.5 rounded-xl">
-                            {openOrdersCount} Open Orders
-                        </span>
-                        {pendingCount > 0 && (
-                            <span className="text-xs font-bold text-rose-600 bg-rose-50 border border-rose-200 px-3 py-1.5 rounded-xl">
-                                {pendingCount} Pending Tasks
+                    activeCategoryTab === 'labels_inserts' ? (
+                        <div className="flex items-center gap-2">
+                            <span className="text-xs font-bold text-slate-600 bg-slate-100 border border-slate-200 px-3 py-1.5 rounded-xl">
+                                {openOrdersCount} Open Orders
                             </span>
-                        )}
-                        <button
-                            onClick={() => setShowGenerateModal(true)}
-                            className="flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-indigo-600 text-white text-xs font-bold hover:bg-indigo-700 transition-all cursor-pointer shadow-xs active:scale-95"
-                            title="Generate todos for an open order"
-                        >
-                            <Plus className="w-3.5 h-3.5" /> Generate
-                        </button>
-                        <button
-                            onClick={fetchTodos}
-                            className="p-2 rounded-xl text-slate-500 hover:text-indigo-600 hover:bg-slate-100 transition-all cursor-pointer"
-                            title="Refresh Tasks"
-                        >
-                            <RefreshCw className={`w-4 h-4 ${loading ? 'animate-spin' : ''}`} />
-                        </button>
-                    </div>
+                            {pendingCount > 0 && (
+                                <span className="text-xs font-bold text-rose-600 bg-rose-50 border border-rose-200 px-3 py-1.5 rounded-xl">
+                                    {pendingCount} Pending Tasks
+                                </span>
+                            )}
+                            <button
+                                onClick={() => setShowGenerateModal(true)}
+                                className="flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-indigo-600 text-white text-xs font-bold hover:bg-indigo-700 transition-all cursor-pointer shadow-xs active:scale-95"
+                                title="Generate todos for an open order"
+                            >
+                                <Plus className="w-3.5 h-3.5" /> Generate
+                            </button>
+                            <button
+                                onClick={fetchTodos}
+                                className="p-2 rounded-xl text-slate-500 hover:text-indigo-600 hover:bg-slate-100 transition-all cursor-pointer"
+                                title="Refresh Tasks"
+                            >
+                                <RefreshCw className={`w-4 h-4 ${loading ? 'animate-spin' : ''}`} />
+                            </button>
+                        </div>
+                    ) : undefined
                 }
             />
 
+            {/* Product Type Workflow Switcher */}
+            <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-[#E2E8F0] bg-white p-2 shadow-xs">
+                <div className="flex flex-wrap items-center gap-1.5">
+                    <button
+                        type="button"
+                        onClick={() => setActiveCategoryTab('cartons')}
+                        className={`px-4 py-2 rounded-xl text-xs font-extrabold uppercase tracking-wider transition-colors cursor-pointer ${
+                            activeCategoryTab === 'cartons'
+                                ? 'bg-[#036989] text-white shadow-xs'
+                                : 'text-[#3B556E] hover:bg-[#F4F6F9] hover:text-[#11253E]'
+                        }`}
+                    >
+                        Cartons — Production Checklist
+                    </button>
+                    <button
+                        type="button"
+                        onClick={() => setActiveCategoryTab('labels_inserts')}
+                        className={`px-4 py-2 rounded-xl text-xs font-bold uppercase tracking-wider transition-colors cursor-pointer ${
+                            activeCategoryTab === 'labels_inserts'
+                                ? 'bg-[#11253E] text-white shadow-xs'
+                                : 'text-[#718A9E] hover:bg-[#F4F6F9] hover:text-[#11253E]'
+                        }`}
+                    >
+                        Labels &amp; Inserts
+                    </button>
+                </div>
+                <span className="text-[11px] font-semibold text-[#718A9E] px-2">
+                    {activeCategoryTab === 'cartons'
+                        ? 'Order-wise conditional checklist (Carton workflow)'
+                        : 'Existing Labels & Inserts task view'}
+                </span>
+            </div>
+
+            {activeCategoryTab === 'cartons' ? (
+                <CartonTodoDashboard />
+            ) : (
+                <>
             {/* View Controls & Filter Header */}
             <div className="flex flex-wrap items-center justify-between gap-3 bg-white p-3.5 rounded-2xl border border-slate-200 shadow-xs">
                 {/* Left: View Mode Toggle */}
@@ -1025,6 +1069,8 @@ export default function TodosPage() {
                     onClose={() => setShowGenerateModal(false)}
                     onGenerate={handleModalGenerate}
                 />
+            )}
+                </>
             )}
         </div>
     );

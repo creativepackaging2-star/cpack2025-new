@@ -33,9 +33,9 @@ export async function GET(req: NextRequest) {
         .order('sort_order', { ascending: true });
 
     if (filter === 'pending') {
-        query = (query as any).eq('done', false).eq('skipped', false);
+        query = query.eq('done', false).eq('skipped', false);
     } else if (filter === 'done') {
-        query = (query as any).or('done.eq.true,skipped.eq.true');
+        query = query.or('done.eq.true,skipped.eq.true');
     }
 
     const { data, error } = await query;
@@ -50,15 +50,17 @@ export async function GET(req: NextRequest) {
 // PATCH /api/todos — update a todo item
 export async function PATCH(req: NextRequest) {
     const body = await req.json();
-    const { id, done, skipped } = body;
+    const { id, done, skipped, meta, label } = body;
 
     if (!id) {
         return NextResponse.json({ error: 'id is required' }, { status: 400 });
     }
 
-    const update: Record<string, any> = { updated_at: new Date().toISOString() };
+    const update: Record<string, unknown> = { updated_at: new Date().toISOString() };
     if (typeof done === 'boolean') update.done = done;
     if (typeof skipped === 'boolean') update.skipped = skipped;
+    if (typeof label === 'string') update.label = label;
+    if (meta && typeof meta === 'object') update.meta = meta;
 
     const { error } = await supabase.from('order_todos').update(update).eq('id', id);
 
