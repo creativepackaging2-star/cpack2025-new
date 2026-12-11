@@ -106,18 +106,12 @@ export default function SendInvoiceEmailModal({ isOpen, onClose, invoice }: Send
             const invNo = invoice.invoice_number;
             const comp = detectSenderCompany(invoice.company);
             const plant = detectPlant(invoice.delivery_address, invoice.customer_name);
-            const formattedDate = formatToDDMMYYYY(invoice.date);
 
             setSubject(`Dispatch Documents & Tax Invoice ${invNo} - ${plant}`);
 
             const exactMsg = `Dear Team,
 
 Please find attached the Tax Invoice, Certificates of Analysis & E-way Bill.
-
-Invoice Details:
-Invoice No: ${invNo}
-Invoice Date: ${formattedDate}
-Plant: ${plant}
 
 Kindly acknowledge receipt.
 
