@@ -299,9 +299,6 @@ export async function POST(req: NextRequest) {
                 );
                 const sumBoxes = resolvedInvoices.reduce((acc, i) => acc + (i.totalBoxes || 0), 0);
 
-                let totalPcs = 0;
-                let totalLineItems = 0;
-
                 const productsHtmlRows = isMulti
                     ? resolvedInvoices
                           .flatMap((inv) => {
@@ -317,8 +314,6 @@ export async function POST(req: NextRequest) {
             </tr>`;
                                   }
                                   const qty = Number(p.quantity || p.qty_delivered || 0);
-                                  totalPcs += qty;
-                                  totalLineItems += 1;
                                   return `
             <tr style="border-bottom: 1px solid #e2e8f0;">
                 <td style="padding: 10px 12px; font-weight: 700; color: #4f46e5; font-size: 12px; white-space: nowrap;">${escapeHtml(inv.invoiceNo)}<br><span style="color: #64748b; font-weight: 500; font-size: 11px;">${escapeHtml(inv.invoiceDate)}</span></td>
@@ -425,12 +420,6 @@ export async function POST(req: NextRequest) {
           </thead>
           <tbody>
             ${productsHtmlRows}
-            <tr style="background: #f8fafc; border-top: 2px solid #cbd5e1;">
-              <td style="padding: 10px 12px; font-weight: 800; color: #0f172a; font-size: 12px;">TOTAL (${resolvedInvoices.length} Invoices)</td>
-              <td style="padding: 10px 12px; font-weight: 700; color: #334155; font-size: 12px;">${totalLineItems} Line Items</td>
-              <td style="padding: 10px 12px; text-align: right; font-weight: 800; color: #0f172a; font-size: 13px;">${totalPcs.toLocaleString()} pcs</td>
-              <td style="padding: 10px 12px; color: #64748b; font-size: 12px;">—</td>
-            </tr>
           </tbody>
         </table>
       </div>`
@@ -456,8 +445,21 @@ export async function POST(req: NextRequest) {
                     : '';
 
                 const defaultBodyText = isMulti
-                    ? 'Please find attached the Tax Invoices, Certificates of Analysis & E-way Bills.'
-                    : 'Please find attached the Tax Invoice, Certificates of Analysis & E-way Bill.';
+                    ? 'Dear Team,\n\nPlease find attached the Tax Invoices, Certificates of Analysis & E-way Bills.'
+                    : 'Dear Team,\n\nPlease find attached the Tax Invoice, Certificates of Analysis & E-way Bill.';
+
+                const rawMsgTrimmed = String(message || '').trim();
+                const signOffMatch = rawMsgTrimmed.match(/\r?\n\s*(?:Kindly\s+acknowledge\b|Regards\s*,)/i);
+                const topMessage = !rawMsgTrimmed
+                    ? defaultBodyText
+                    : signOffMatch && typeof signOffMatch.index === 'number'
+                    ? rawMsgTrimmed.slice(0, signOffMatch.index).trim()
+                    : rawMsgTrimmed;
+                const bottomMessage = !rawMsgTrimmed
+                    ? `Kindly acknowledge receipt.\n\nRegards,\nAccounts Department\n${effectiveCompany}`
+                    : signOffMatch && typeof signOffMatch.index === 'number'
+                    ? rawMsgTrimmed.slice(signOffMatch.index).trim()
+                    : '';
 
                 const htmlContent = `
 <!DOCTYPE html>
@@ -476,7 +478,8 @@ export async function POST(req: NextRequest) {
     .meta-row:last-child { margin-bottom: 0; }
     .meta-label { color: #64748b; font-weight: 600; }
     .meta-val { color: #0f172a; font-weight: 700; text-align: right; }
-    .message-box { font-size: 14px; line-height: 1.6; color: #334155; margin-bottom: 24px; white-space: pre-wrap; }
+    .message-box { font-size: 14px; line-height: 1.6; color: #334155; margin-bottom: 18px; white-space: pre-wrap; }
+    .closing-box { font-size: 14px; line-height: 1.6; color: #334155; margin-top: 20px; margin-bottom: 0; white-space: pre-wrap; }
     .table-container { margin: 20px 0; border: 1px solid #e2e8f0; border-radius: 10px; overflow: hidden; }
     table { width: 100%; border-collapse: collapse; text-align: left; }
     th { background: #f1f5f9; padding: 10px 12px; font-size: 12px; font-weight: 700; color: #475569; text-transform: uppercase; border-bottom: 1px solid #e2e8f0; }
@@ -494,10 +497,12 @@ export async function POST(req: NextRequest) {
         ${metaRowsHtml}
       </div>
 
-      <div class="message-box">${escapeHtml(message || defaultBodyText)}</div>
+      ${topMessage ? `<div class="message-box">${escapeHtml(topMessage)}</div>` : ''}
 
       ${hostedLinksHtml}
       ${tableBlockHtml}
+
+      ${bottomMessage ? `<div class="closing-box">${escapeHtml(bottomMessage)}</div>` : ''}
     </div>
     <div class="footer">
       Sent via ${escapeHtml(effectiveCompany)} • Accounts Department
@@ -511,7 +516,7 @@ export async function POST(req: NextRequest) {
                 const plainText =
                     message ||
                     (isMulti
-                        ? `Dear Team,\n\nPlease find attached the Tax Invoices, Certificates of Analysis & E-way Bills.\n\nInvoices Included (${resolvedInvoices.length}): ${allInvoiceNos.join(', ')}\nInvoice Dates: ${dateRangeText}\nPlant: ${effectivePlant}\nTotal Pieces: ${totalPcs.toLocaleString()} pcs\n\nKindly acknowledge receipt.\n\nRegards,\nAccounts Department\n${effectiveCompany}`
+                        ? `Dear Team,\n\nPlease find attached the Tax Invoices, Certificates of Analysis & E-way Bills.\n\nInvoices Included (${resolvedInvoices.length}): ${allInvoiceNos.join(', ')}\nInvoice Dates: ${dateRangeText}\nPlant: ${effectivePlant}\n\nKindly acknowledge receipt.\n\nRegards,\nAccounts Department\n${effectiveCompany}`
                         : `Please find attached the Tax Invoice, Certificates of Analysis & E-way Bill.\n\nInvoice Details:\nInvoice No: ${primaryInvoice.invoiceNo}\nInvoice Date: ${primaryInvoice.invoiceDate}\nPlant: ${primaryInvoice.plant}\n${
                               primaryInvoice.poNumber ? `PO Number: ${primaryInvoice.poNumber}\n` : ''
                           }${
