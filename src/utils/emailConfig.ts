@@ -17,12 +17,16 @@ export interface GmailCredentialsResult {
     updatedBy?: string;
 }
 
+function deriveKeyFromSeed(seed: string): Buffer {
+    return crypto.createHash('sha256').update(seed).digest();
+}
+
 function deriveEncryptionKey(): Buffer {
     const seed =
         process.env.SETTINGS_ENCRYPTION_KEY ||
         process.env.ZOHO_CLIENT_SECRET ||
         'cpack2025-internal-smtp-key';
-    return crypto.createHash('sha256').update(seed).digest();
+    return deriveKeyFromSeed(seed);
 }
 
 function encryptSecret(plaintext: string): string {
@@ -35,21 +39,31 @@ function encryptSecret(plaintext: string): string {
 }
 
 function decryptSecret(payload: string): string | null {
-    try {
-        if (!payload || !payload.startsWith('v1:')) return null;
-        const [, ivB64, tagB64, dataB64] = payload.split(':');
-        if (!ivB64 || !tagB64 || !dataB64) return null;
-        const key = deriveEncryptionKey();
-        const decipher = crypto.createDecipheriv('aes-256-gcm', key, Buffer.from(ivB64, 'base64'));
-        decipher.setAuthTag(Buffer.from(tagB64, 'base64'));
-        const decrypted = Buffer.concat([
-            decipher.update(Buffer.from(dataB64, 'base64')),
-            decipher.final(),
-        ]);
-        return decrypted.toString('utf8');
-    } catch {
-        return null;
+    if (!payload || !payload.startsWith('v1:')) return null;
+    const [, ivB64, tagB64, dataB64] = payload.split(':');
+    if (!ivB64 || !tagB64 || !dataB64) return null;
+
+    const candidateSeeds = [
+        process.env.SETTINGS_ENCRYPTION_KEY,
+        process.env.ZOHO_CLIENT_SECRET,
+        'cpack2025-internal-smtp-key',
+    ].filter((v): v is string => Boolean(v));
+
+    for (const seed of candidateSeeds) {
+        try {
+            const key = deriveKeyFromSeed(seed);
+            const decipher = crypto.createDecipheriv('aes-256-gcm', key, Buffer.from(ivB64, 'base64'));
+            decipher.setAuthTag(Buffer.from(tagB64, 'base64'));
+            const decrypted = Buffer.concat([
+                decipher.update(Buffer.from(dataB64, 'base64')),
+                decipher.final(),
+            ]);
+            return decrypted.toString('utf8');
+        } catch {
+            // Try next fallback seed in case secret was encrypted under another env configuration
+        }
     }
+    return null;
 }
 
 export function maskSecretPreview(secret: string): string {

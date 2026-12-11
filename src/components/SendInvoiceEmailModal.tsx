@@ -1,8 +1,8 @@
 'use client';
 
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useMemo } from 'react';
 import Link from 'next/link';
-import { Mail, Send, X, Check, Plus, Trash2, Loader2, Paperclip, CheckCircle2, Package, FileText } from 'lucide-react';
+import { Mail, Send, X, Check, Plus, Trash2, Loader2, CheckCircle2, FileText } from 'lucide-react';
 import { useBackgroundEmail } from './BackgroundEmailContext';
 
 const DEFAULT_RECIPIENTS = [
@@ -12,21 +12,30 @@ const DEFAULT_RECIPIENTS = [
     'prameshshah@gmail.com'
 ];
 
+export interface InvoiceEmailItem {
+    invoice_number: string;
+    date?: string;
+    customer_name?: string;
+    delivery_address?: string;
+    company?: string;
+    orders?: {
+        id?: number;
+        product_name?: string;
+        qty_delivered?: number;
+        quantity?: number;
+        packing_detail?: string;
+    }[];
+    pdf_available?: boolean;
+    pdf_url?: string;
+    po_number?: string;
+    total_boxes?: number;
+}
+
 interface SendInvoiceEmailModalProps {
     isOpen: boolean;
     onClose: () => void;
-    invoice: {
-        invoice_number: string;
-        date?: string;
-        customer_name?: string;
-        delivery_address?: string;
-        company?: string;
-        orders?: any[];
-        pdf_available?: boolean;
-        pdf_url?: string;
-        po_number?: string;
-        total_boxes?: number;
-    } | null;
+    invoice?: InvoiceEmailItem | null;
+    invoices?: InvoiceEmailItem[] | null;
 }
 
 export function formatToDDMMYYYY(dateStr?: string | null): string {
@@ -74,7 +83,7 @@ export function detectSenderCompany(companyStr?: string | null): string {
     return 'Creative Packaging';
 }
 
-export default function SendInvoiceEmailModal({ isOpen, onClose, invoice }: SendInvoiceEmailModalProps) {
+export default function SendInvoiceEmailModal({ isOpen, onClose, invoice, invoices }: SendInvoiceEmailModalProps) {
     const [recipientList, setRecipientList] = useState<string[]>(DEFAULT_RECIPIENTS);
     const [selectedRecipients, setSelectedRecipients] = useState<string[]>(DEFAULT_RECIPIENTS);
     const [newEmailInput, setNewEmailInput] = useState('');
@@ -84,6 +93,14 @@ export default function SendInvoiceEmailModal({ isOpen, onClose, invoice }: Send
     const [sentSuccess, setSentSuccess] = useState(false);
     const [errorMessage, setErrorMessage] = useState<string | null>(null);
     const { trackEmailJob } = useBackgroundEmail();
+
+    const targetInvoices = useMemo<InvoiceEmailItem[]>(() => {
+        if (invoices && invoices.length > 0) return invoices;
+        return invoice ? [invoice] : [];
+    }, [invoices, invoice]);
+
+    const isMulti = targetInvoices.length > 1;
+    const primaryInvoice = targetInvoices[0] || null;
 
     // Load saved custom recipients from localStorage on mount
     useEffect(() => {
@@ -100,12 +117,39 @@ export default function SendInvoiceEmailModal({ isOpen, onClose, invoice }: Send
         }
     }, []);
 
-    // Set initial subject and body when invoice opens
+    // Set initial subject and body when invoice selection opens
     useEffect(() => {
-        if (invoice) {
-            const invNo = invoice.invoice_number;
-            const comp = detectSenderCompany(invoice.company);
-            const plant = detectPlant(invoice.delivery_address, invoice.customer_name);
+        if (targetInvoices.length === 0 || !primaryInvoice) return;
+
+        const companies = Array.from(
+            new Set(targetInvoices.map(i => detectSenderCompany(i.company)))
+        );
+        const compJoined = companies.join(' / ');
+        const plants = Array.from(
+            new Set(targetInvoices.map(i => detectPlant(i.delivery_address, i.customer_name)))
+        );
+        const plantJoined = plants.join(', ');
+        const invNos = targetInvoices.map(i => i.invoice_number).filter(Boolean);
+
+        if (isMulti) {
+            const invSummary = invNos.length <= 5 ? invNos.join(', ') : `${invNos.length} Invoices`;
+            setSubject(`Dispatch Documents & Tax Invoices (${invSummary}) - ${plantJoined}`);
+
+            const multiMsg = `Dear Team,
+
+Please find attached the Tax Invoices, Certificates of Analysis & E-way Bills.
+
+Kindly acknowledge receipt.
+
+Regards,
+Accounts Department
+${compJoined}`;
+
+            setMessage(multiMsg);
+        } else {
+            const invNo = primaryInvoice.invoice_number;
+            const comp = detectSenderCompany(primaryInvoice.company);
+            const plant = detectPlant(primaryInvoice.delivery_address, primaryInvoice.customer_name);
 
             setSubject(`Dispatch Documents & Tax Invoice ${invNo} - ${plant}`);
 
@@ -120,12 +164,13 @@ Accounts Department
 ${comp}`;
 
             setMessage(exactMsg);
-            setSentSuccess(false);
-            setErrorMessage(null);
         }
-    }, [invoice]);
 
-    if (!isOpen || !invoice) return null;
+        setSentSuccess(false);
+        setErrorMessage(null);
+    }, [targetInvoices, primaryInvoice, isMulti]);
+
+    if (!isOpen || !primaryInvoice) return null;
 
     const toggleRecipient = (email: string) => {
         setSelectedRecipients(prev =>
@@ -182,30 +227,51 @@ ${comp}`;
         setSending(true);
         setErrorMessage(null);
 
-        const companyName = detectSenderCompany(invoice.company);
-        const plantName = detectPlant(invoice.delivery_address, invoice.customer_name);
-        const formattedDate = formatToDDMMYYYY(invoice.date);
+        const requestBody = isMulti
+            ? {
+                  recipients: selectedRecipients,
+                  subject,
+                  message,
+                  invoices: targetInvoices.map(inv => ({
+                      invoiceNo: inv.invoice_number,
+                      invoiceDate: formatToDDMMYYYY(inv.date),
+                      plant: detectPlant(inv.delivery_address, inv.customer_name),
+                      poNumber: inv.po_number,
+                      totalBoxes: inv.total_boxes,
+                      customerName: inv.customer_name,
+                      company: detectSenderCompany(inv.company),
+                      products: (inv.orders || []).map(o => ({
+                          name: o.product_name,
+                          quantity: o.qty_delivered || o.quantity || 0,
+                          packing: o.packing_detail,
+                      })),
+                  })),
+                  background: true,
+              }
+            : {
+                  recipients: selectedRecipients,
+                  subject,
+                  message,
+                  invoiceNo: primaryInvoice.invoice_number,
+                  invoiceDate: formatToDDMMYYYY(primaryInvoice.date),
+                  plant: detectPlant(primaryInvoice.delivery_address, primaryInvoice.customer_name),
+                  poNumber: primaryInvoice.po_number,
+                  totalBoxes: primaryInvoice.total_boxes,
+                  customerName: primaryInvoice.customer_name,
+                  company: detectSenderCompany(primaryInvoice.company),
+                  products: (primaryInvoice.orders || []).map(o => ({
+                      name: o.product_name,
+                      quantity: o.qty_delivered || o.quantity || 0,
+                      packing: o.packing_detail,
+                  })),
+                  background: true,
+              };
 
         try {
             const res = await fetch('/api/send-invoice-email', {
                 method: 'POST',
                 headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify({
-                    recipients: selectedRecipients,
-                    subject,
-                    message,
-                    invoiceNo: invoice.invoice_number,
-                    invoiceDate: formattedDate,
-                    plant: plantName,
-                    customerName: invoice.customer_name,
-                    company: companyName,
-                    products: (invoice.orders || []).map(o => ({
-                        name: o.product_name,
-                        quantity: o.qty_delivered || o.quantity || 0,
-                        packing: o.packing_detail,
-                    })),
-                    background: true,
-                }),
+                body: JSON.stringify(requestBody),
             });
 
             const data = await res.json();
@@ -214,9 +280,15 @@ ${comp}`;
             }
 
             if (data.queued) {
+                const jobTitle = isMulti
+                    ? `${targetInvoices.length} Invoices (${targetInvoices
+                          .slice(0, 2)
+                          .map(i => i.invoice_number)
+                          .join(', ')}${targetInvoices.length > 2 ? '…' : ''})`
+                    : primaryInvoice.invoice_number || 'Sales Invoice';
                 trackEmailJob({
                     logId: data.logId || null,
-                    title: invoice.invoice_number || 'Sales Invoice',
+                    title: jobTitle,
                     emailType: 'invoice',
                     recipientsCount: selectedRecipients.length,
                 });
@@ -238,7 +310,7 @@ ${comp}`;
         }
     };
 
-    const attachmentFilename = `Dispatch_Documents_${invoice.invoice_number}.pdf`;
+    const attachmentFilename = `Dispatch_Documents_${primaryInvoice.invoice_number}.pdf`;
 
     return (
         <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-900/60 backdrop-blur-sm animate-in fade-in duration-200">
@@ -254,7 +326,7 @@ ${comp}`;
                             <div className="flex items-center gap-2">
                                 <h3 className="text-base font-bold uppercase tracking-tight">Email Sales Invoice & COAs</h3>
                                 <span className="bg-indigo-500/20 text-indigo-300 text-[10px] font-bold px-2 py-0.5 rounded-full border border-indigo-400/30">
-                                    {invoice.invoice_number}
+                                    {isMulti ? `${targetInvoices.length} Invoices Selected` : primaryInvoice.invoice_number}
                                 </span>
                             </div>
                             <p className="text-xs text-slate-400">
@@ -377,35 +449,68 @@ ${comp}`;
                     </div>
 
                     {/* Attached Document Card */}
-                    <div className="bg-slate-50 border border-slate-200 rounded-xl p-3 flex items-center justify-between">
-                        <div className="flex items-center gap-3">
-                            <div className="p-2 bg-rose-50 text-rose-600 rounded-lg border border-rose-200">
-                                <FileText className="w-5 h-5" />
-                            </div>
-                            <div>
+                    {isMulti ? (
+                        <div className="bg-slate-50 border border-slate-200 rounded-xl p-3 space-y-2">
+                            <div className="flex items-center justify-between">
                                 <div className="flex items-center gap-2">
-                                    <span className="text-xs font-bold text-slate-800">{attachmentFilename}</span>
+                                    <span className="text-xs font-bold text-slate-800">
+                                        {targetInvoices.length} Dispatch Document PDFs Attached
+                                    </span>
                                     <span className="bg-emerald-100 text-emerald-800 text-[10px] font-extrabold px-2 py-0.5 rounded-full border border-emerald-300">
-                                        Tax Invoices + COAs + E-way Bill
+                                        Summarized Table + Individual PDFs
                                     </span>
                                 </div>
-                                <p className="text-[11px] text-slate-500 mt-0.5">
-                                    Unified 3-Copy Invoices & official Client COA documents
-                                </p>
+                            </div>
+                            <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5 max-h-32 overflow-y-auto">
+                                {targetInvoices.map(inv => (
+                                    <div
+                                        key={inv.invoice_number}
+                                        className="flex items-center justify-between gap-2 bg-white border border-slate-200 rounded-lg px-2.5 py-1.5 text-[11px]"
+                                    >
+                                        <div className="flex items-center gap-1.5 min-w-0">
+                                            <FileText className="w-3.5 h-3.5 text-rose-600 shrink-0" />
+                                            <span className="font-bold text-slate-800 truncate">
+                                                Dispatch_Documents_{inv.invoice_number}.pdf
+                                            </span>
+                                        </div>
+                                        <span className="text-[10px] font-semibold text-slate-500 shrink-0">
+                                            {(inv.orders || []).length} items
+                                        </span>
+                                    </div>
+                                ))}
                             </div>
                         </div>
+                    ) : (
+                        <div className="bg-slate-50 border border-slate-200 rounded-xl p-3 flex items-center justify-between">
+                            <div className="flex items-center gap-3">
+                                <div className="p-2 bg-rose-50 text-rose-600 rounded-lg border border-rose-200">
+                                    <FileText className="w-5 h-5" />
+                                </div>
+                                <div>
+                                    <div className="flex items-center gap-2">
+                                        <span className="text-xs font-bold text-slate-800">{attachmentFilename}</span>
+                                        <span className="bg-emerald-100 text-emerald-800 text-[10px] font-extrabold px-2 py-0.5 rounded-full border border-emerald-300">
+                                            Tax Invoices + COAs + E-way Bill
+                                        </span>
+                                    </div>
+                                    <p className="text-[11px] text-slate-500 mt-0.5">
+                                        Unified 3-Copy Invoices & official Client COA documents
+                                    </p>
+                                </div>
+                            </div>
 
-                        {invoice.pdf_available && invoice.pdf_url && (
-                            <a
-                                href={invoice.pdf_url}
-                                target="_blank"
-                                rel="noreferrer"
-                                className="px-3 py-1.5 bg-white border border-slate-300 hover:bg-slate-100 rounded-lg text-xs font-bold text-slate-700 transition-colors"
-                            >
-                                Preview PDF
-                            </a>
-                        )}
-                    </div>
+                            {primaryInvoice.pdf_available && primaryInvoice.pdf_url && (
+                                <a
+                                    href={primaryInvoice.pdf_url}
+                                    target="_blank"
+                                    rel="noreferrer"
+                                    className="px-3 py-1.5 bg-white border border-slate-300 hover:bg-slate-100 rounded-lg text-xs font-bold text-slate-700 transition-colors"
+                                >
+                                    Preview PDF
+                                </a>
+                            )}
+                        </div>
+                    )}
 
                     {/* Status Feedback */}
                     {errorMessage && (

@@ -118,6 +118,8 @@ export default function SalesInvoicesPage() {
 
     // Email Modal state
     const [emailModalInvoice, setEmailModalInvoice] = useState<SalesInvoiceRecord | null>(null);
+    const [selectedInvoiceNos, setSelectedInvoiceNos] = useState<Set<string>>(new Set());
+    const [bulkEmailInvoices, setBulkEmailInvoices] = useState<SalesInvoiceRecord[] | null>(null);
 
     // WhatsApp Modal state
     const [whatsAppModalInvoice, setWhatsAppModalInvoice] = useState<SalesInvoiceRecord | null>(null);
@@ -432,6 +434,36 @@ export default function SalesInvoicesPage() {
                 </div>
             </div>
 
+            {/* Bulk Selection Action Bar */}
+            {selectedInvoiceNos.size > 0 && (
+                <div className="bg-emerald-50 border border-emerald-200 px-3.5 py-2 rounded-xl shadow-xs flex flex-wrap items-center justify-between gap-2">
+                    <div className="flex items-center gap-2 text-xs font-bold text-emerald-900">
+                        <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
+                        <span>{selectedInvoiceNos.size} invoice{selectedInvoiceNos.size > 1 ? 's' : ''} selected</span>
+                    </div>
+                    <div className="flex items-center gap-2">
+                        <button
+                            type="button"
+                            onClick={() => setSelectedInvoiceNos(new Set())}
+                            className="px-2.5 py-1 rounded-lg border border-slate-300 bg-white text-slate-600 hover:text-slate-900 text-xs font-bold cursor-pointer"
+                        >
+                            Clear
+                        </button>
+                        <button
+                            type="button"
+                            onClick={() => {
+                                const picked = sortedInvoices.filter(inv => selectedInvoiceNos.has(inv.invoice_number));
+                                if (picked.length > 0) setBulkEmailInvoices(picked);
+                            }}
+                            className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold shadow-xs transition-colors cursor-pointer"
+                        >
+                            <Mail className="w-3.5 h-3.5" />
+                            <span>Email Selected ({selectedInvoiceNos.size})</span>
+                        </button>
+                    </div>
+                </div>
+            )}
+
             {/* Invoices Table */}
             <div className="bg-white rounded-xl border border-[#E2E8F0] shadow-xs overflow-hidden">
                 {loading && invoices.length === 0 ? (
@@ -455,6 +487,21 @@ export default function SalesInvoicesPage() {
                         <table className="w-full text-left border-collapse">
                             <thead>
                                 <tr className="border-b border-[#E2E8F0] bg-[#F0F4F8] text-[11px] font-bold uppercase text-[#3B556E] tracking-wider">
+                                    <th className="py-2 pl-3 pr-1 w-8 text-center">
+                                        <input
+                                            type="checkbox"
+                                            aria-label="Select all visible invoices"
+                                            checked={sortedInvoices.length > 0 && sortedInvoices.every(inv => selectedInvoiceNos.has(inv.invoice_number))}
+                                            onChange={(e) => {
+                                                if (e.target.checked) {
+                                                    setSelectedInvoiceNos(new Set(sortedInvoices.map(inv => inv.invoice_number)));
+                                                } else {
+                                                    setSelectedInvoiceNos(new Set());
+                                                }
+                                            }}
+                                            className="rounded border-slate-300 text-emerald-600 focus:ring-emerald-500 cursor-pointer"
+                                        />
+                                    </th>
                                     {renderSortableHeader('Dispatch Date', 'date')}
                                     {renderSortableHeader('Invoice No', 'invoice_number')}
                                     {renderSortableHeader('Customer', 'customer_name')}
@@ -468,8 +515,26 @@ export default function SalesInvoicesPage() {
                             <tbody className="divide-y divide-slate-100 text-xs">
                                 {sortedInvoices.map((inv, idx) => {
                                     const isViewing = viewingInvoiceNo === inv.invoice_number;
+                                    const isChecked = selectedInvoiceNos.has(inv.invoice_number);
                                     return (
-                                        <tr key={inv.invoice_number || idx} className="hover:bg-indigo-50/20 transition-colors border-b border-slate-100 last:border-b-0">
+                                        <tr key={inv.invoice_number || idx} className={`hover:bg-indigo-50/20 transition-colors border-b border-slate-100 last:border-b-0 ${isChecked ? 'bg-emerald-50/40' : ''}`}>
+                                            {/* Select checkbox */}
+                                            <td className="py-1.5 pl-3 pr-1 text-center">
+                                                <input
+                                                    type="checkbox"
+                                                    aria-label={`Select invoice ${inv.invoice_number}`}
+                                                    checked={isChecked}
+                                                    onChange={(e) => {
+                                                        setSelectedInvoiceNos(prev => {
+                                                            const next = new Set(prev);
+                                                            if (e.target.checked) next.add(inv.invoice_number);
+                                                            else next.delete(inv.invoice_number);
+                                                            return next;
+                                                        });
+                                                    }}
+                                                    className="rounded border-slate-300 text-emerald-600 focus:ring-emerald-500 cursor-pointer"
+                                                />
+                                            </td>
                                             {/* Date */}
                                             <td className="py-1.5 px-2.5 whitespace-nowrap">
                                                 <div className="flex items-center gap-1 text-[11px] font-medium text-slate-700">
@@ -631,12 +696,16 @@ export default function SalesInvoicesPage() {
                 )}
             </div>
 
-            {/* Email Sales Invoice Modal */}
-            {emailModalInvoice && (
+            {/* Email Sales Invoice Modal (Single or Multi-Select) */}
+            {(emailModalInvoice || (bulkEmailInvoices && bulkEmailInvoices.length > 0)) && (
                 <SendInvoiceEmailModal
-                    isOpen={Boolean(emailModalInvoice)}
-                    onClose={() => setEmailModalInvoice(null)}
+                    isOpen={Boolean(emailModalInvoice || (bulkEmailInvoices && bulkEmailInvoices.length > 0))}
+                    onClose={() => {
+                        setEmailModalInvoice(null);
+                        setBulkEmailInvoices(null);
+                    }}
                     invoice={emailModalInvoice}
+                    invoices={bulkEmailInvoices}
                 />
             )}
 
