@@ -390,13 +390,13 @@ export default function EmailLogsPage() {
                                             </td>
 
                                             {/* Product / Reference (Strictly 2 lines max) */}
-                                            <td className="py-2.5 px-3.5 max-w-sm" title={log.subject || productHeadline}>
+                                            <td className="py-2.5 px-3.5 max-w-md" title={log.subject || productHeadline}>
                                                 <div className="font-bold text-[#11253E] truncate leading-tight">
                                                     {productHeadline}
                                                 </div>
                                                 <div className="mt-1 flex items-center gap-1.5 min-w-0 leading-tight">
                                                     {invoiceRef && (
-                                                        <span className="inline-flex items-center px-1.5 py-0.5 rounded bg-indigo-50 border border-indigo-200 text-[10px] font-bold text-indigo-700 truncate max-w-[260px]" title={invoiceRef}>
+                                                        <span className="inline-flex items-center px-2 py-0.5 rounded-md bg-indigo-50 border border-indigo-300 text-xs font-extrabold tracking-tight text-indigo-800 tabular-nums truncate max-w-[340px]" title={invoiceRef}>
                                                             {invoiceRef}
                                                         </span>
                                                     )}
