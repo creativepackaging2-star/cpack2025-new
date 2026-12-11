@@ -339,11 +339,25 @@ export default function EmailLogsPage() {
                                     const completedDt = log.sentAt ? formatISTDate(log.sentAt) : null;
                                     const badge = typeBadge(log.emailType);
                                     const isTimedOutSending = log.status === 'sending' && effStatus === 'failed';
-                                    const productHeadline =
+                                    const invoiceRef = getLogInvoiceRef(log);
+                                    const rawHeadline =
                                         log.productNames && log.productNames.length > 0
                                             ? log.productNames.join(', ')
                                             : log.itemTitle;
-                                    const invoiceRef = getLogInvoiceRef(log);
+                                    const productHeadline =
+                                        log.emailType === 'invoice' &&
+                                        invoiceRef &&
+                                        (!log.productNames || log.productNames.length === 0)
+                                            ? rawHeadline
+                                                  .replace(
+                                                      new RegExp(
+                                                          `^${invoiceRef.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\s*[-–•]\\s*`,
+                                                          'i'
+                                                      ),
+                                                      ''
+                                                  )
+                                                  .trim() || rawHeadline
+                                            : rawHeadline;
                                     const attachmentLabel = formatAttachmentChip(log);
                                     const visibleRecipients = log.recipients.slice(0, 4);
                                     const extraRecipientCount = Math.max(0, log.recipients.length - 4);
@@ -375,19 +389,19 @@ export default function EmailLogsPage() {
                                                 </span>
                                             </td>
 
-                                            {/* Product / Reference / Attachment (Strictly 2 lines max) */}
+                                            {/* Product / Reference (Strictly 2 lines max) */}
                                             <td className="py-2.5 px-3.5 max-w-sm" title={log.subject || productHeadline}>
                                                 <div className="font-bold text-[#11253E] truncate leading-tight">
                                                     {productHeadline}
                                                 </div>
                                                 <div className="mt-1 flex items-center gap-1.5 min-w-0 leading-tight">
                                                     {invoiceRef && (
-                                                        <span className="inline-flex items-center px-1.5 py-0.5 rounded bg-indigo-50 border border-indigo-200 text-[10px] font-bold text-indigo-700 truncate max-w-[170px]" title={invoiceRef}>
+                                                        <span className="inline-flex items-center px-1.5 py-0.5 rounded bg-indigo-50 border border-indigo-200 text-[10px] font-bold text-indigo-700 truncate max-w-[260px]" title={invoiceRef}>
                                                             {invoiceRef}
                                                         </span>
                                                     )}
-                                                    {attachmentLabel && (
-                                                        <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-[#F1F5F9] border border-[#E2E8F0] text-[10px] font-semibold text-[#334155] truncate max-w-[210px]" title={attachmentLabel}>
+                                                    {log.emailType !== 'invoice' && attachmentLabel && (
+                                                        <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-[#F1F5F9] border border-[#E2E8F0] text-[10px] font-semibold text-[#334155] truncate max-w-[240px]" title={attachmentLabel}>
                                                             <Paperclip className="w-2.5 h-2.5 text-[#64748B] shrink-0" />
                                                             <span className="truncate">{attachmentLabel}</span>
                                                         </span>
