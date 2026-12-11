@@ -89,9 +89,26 @@ export function resolveZohoAddress(
             isInterState: false,
         };
     } else {
-        // Creative Printers (Org 651108650)
-        // 1. Halol / Tajpura / Vanseti
-        if (addr.includes('halol') || addr.includes('tajpura') || addr.includes('vanseti')) {
+        // Creative Printers (Org 651108650) — strictly active Zoho contacts & owned address IDs
+        // 1. Padamla / Sakarda / Udipura / 391350
+        if (
+            addr.includes('padam') ||
+            addr.includes('sakarda') ||
+            addr.includes('udipura') ||
+            addr.includes('omkareshwar') ||
+            addr.includes('391350') ||
+            addr.includes('vishnubhai')
+        ) {
+            return {
+                customerId: '874645000006296067', // BDR Pharmaceuticals International Private Limited - Padamla
+                shippingAddressId: '874645000006296079',
+                billingAddressId: '874645000006296079',
+                placeOfSupply: 'GJ',
+                isInterState: true,
+            };
+        }
+        // 2. Halol / Tajpura / Vanseti / 389350
+        if (addr.includes('halol') || addr.includes('tajpura') || addr.includes('vanseti') || addr.includes('389350')) {
             return {
                 customerId: '874645000002907003', // BDR PHARMACEUTICALS INTERNATIONAL PVT. LTD-Halol- BARODA
                 shippingAddressId: '874645000002907010', // Tajpura, Halol
@@ -100,63 +117,138 @@ export function resolveZohoAddress(
                 isInterState: true,
             };
         }
-        // 2. Padra / Village Luna
-        if (addr.includes('padra') || addr.includes('luna')) {
-            return {
-                customerId: '874645000000060303', // BDR PHARMACEUTICALS INTERNATIONAL PVT. LTD- BARODA
-                shippingAddressId: '874645000000060307', // Village Luna, Padra
-                billingAddressId: '874645000000060307', // Village Luna, Padra
-                placeOfSupply: 'GJ',
-                isInterState: true,
-            };
-        }
         // 3. Vapi / Inject Care
         if (addr.includes('vapi') || addr.includes('inject care')) {
             return {
-                customerId: '874645000000060303',
-                shippingAddressId: '874645000002884001', // Vapi
-                billingAddressId: '874645000002884001', // Vapi
+                customerId: '874645000002907003',
+                shippingAddressId: '874645000002907048', // GIDC Vapi
+                billingAddressId: '874645000002907048',
                 placeOfSupply: 'GJ',
                 isInterState: true,
             };
         }
-        // 4. Gotri / Lotus Plaza
-        if (addr.includes('gotri') || addr.includes('lotus plaza')) {
+        // 4. Manjusar / Savli / Bajaj Healthcare
+        if (addr.includes('manjusar') || addr.includes('savli') || addr.includes('bajaj') || addr.includes('391775')) {
             return {
-                customerId: '874645000000060303',
-                shippingAddressId: '874645000000870001', // Gotri
-                billingAddressId: '874645000000870001', // Gotri
+                customerId: '874645000002907003',
+                shippingAddressId: '874645000005392181',
+                billingAddressId: '874645000005392181',
                 placeOfSupply: 'GJ',
                 isInterState: true,
             };
         }
-        // 5. Boisar / Tarapur
-        if (addr.includes('boisar') || addr.includes('tarapur') || addr.includes('palghar') || addr.includes('maharashtra') || addr.includes('401506')) {
+        // 5. Ankleshwar / Lyka Labs
+        if (addr.includes('ankleshwar') || addr.includes('lyka') || addr.includes('393002')) {
             return {
-                customerId: '874645000000060293', // BDR PHARMACEUTICALS INTERNATIONAL PRIVATE LIMITED
-                shippingAddressId: '874645000000814001',
-                billingAddressId: '874645000000814001',
+                customerId: '874645000002907003',
+                shippingAddressId: '874645000005392187',
+                billingAddressId: '874645000005392187',
+                placeOfSupply: 'GJ',
+                isInterState: true,
+            };
+        }
+        // 6. Kamla Lifesciences / Tarapur
+        if (addr.includes('kamla')) {
+            return {
+                customerId: '874645000002907003',
+                shippingAddressId: '874645000005392189',
+                billingAddressId: '874645000005392189',
                 placeOfSupply: 'MH',
                 isInterState: false,
             };
         }
-        // General Gujarat / Baroda fallback -> Padra
-        if (addr.includes('gujarat') || addr.includes('baroda') || addr.includes('vadodara')) {
+        // 7. Boisar / Tarapur / Samrudh
+        if (addr.includes('boisar') || addr.includes('tarapur') || addr.includes('samrudh') || addr.includes('palghar') || addr.includes('401506')) {
             return {
-                customerId: '874645000000060303',
-                shippingAddressId: '874645000000060307', // Padra
-                billingAddressId: '874645000000060307', // Padra
+                customerId: '874645000002907003',
+                shippingAddressId: '874645000005392182',
+                billingAddressId: '874645000005392182',
+                placeOfSupply: 'MH',
+                isInterState: false,
+            };
+        }
+        // 8. Khandelwal / Thane / Mumbai / Maharashtra
+        if (addr.includes('thane') || addr.includes('khandelwal')) {
+            return {
+                customerId: '874645000002907003',
+                shippingAddressId: '874645000005392190',
+                billingAddressId: '874645000005392190',
+                placeOfSupply: 'MH',
+                isInterState: false,
+            };
+        }
+        if (addr.includes('mumbai') || addr.includes('maharashtra')) {
+            return {
+                customerId: '874645000002907003',
+                shippingAddressId: '874645000005392177',
+                billingAddressId: '874645000005392177',
+                placeOfSupply: 'MH',
+                isInterState: false,
+            };
+        }
+        // 9. General Gujarat / Baroda / Vadodara / Padra fallback -> active Halol-Baroda contact
+        if (addr.includes('gujarat') || addr.includes('baroda') || addr.includes('vadodara') || addr.includes('padra') || addr.includes('luna') || addr.includes('gotri')) {
+            return {
+                customerId: '874645000002907003',
+                shippingAddressId: '874645000002907010',
+                billingAddressId: '874645000002907010',
                 placeOfSupply: 'GJ',
                 isInterState: true,
             };
         }
-        // Default Printers BDR
+        // Default Printers BDR (active Halol-Baroda contact)
         return {
-            customerId: '874645000000060293',
-            shippingAddressId: '874645000000814001',
-            billingAddressId: '874645000000814001',
+            customerId: '874645000002907003',
+            shippingAddressId: '874645000005392182',
+            billingAddressId: '874645000005392182',
             placeOfSupply: 'MH',
             isInterState: false,
         };
+    }
+}
+
+export async function findActiveZohoCustomerFallback(
+    orgId: string,
+    accessToken: string,
+    customerName: string,
+    deliveryAddress: string
+): Promise<string | null> {
+    try {
+        const res = await fetch(
+            `https://www.zohoapis.com/books/v3/contacts?organization_id=${orgId}&status=active&contact_type=customer&per_page=100`,
+            { headers: { Authorization: `Zoho-oauthtoken ${accessToken}` }, signal: AbortSignal.timeout(6000) }
+        );
+        const data = await res.json();
+        const contacts: Array<{ contact_id?: string; contact_name?: string; status?: string }> = Array.isArray(data.contacts)
+            ? data.contacts.filter((c: { status?: string }) => c.status === 'active')
+            : [];
+        if (contacts.length === 0) return null;
+
+        const addrLow = (deliveryAddress || '').toLowerCase();
+        const custLow = (customerName || '').toLowerCase();
+        const isBdr = !custLow || custLow.includes('bdr');
+        const pool = isBdr ? contacts.filter((c) => (c.contact_name || '').toLowerCase().includes('bdr')) : contacts;
+        const candidates = pool.length > 0 ? pool : contacts;
+
+        const isPadamla = addrLow.includes('padam') || addrLow.includes('sakarda') || addrLow.includes('391350');
+        const isHalol = addrLow.includes('halol') || addrLow.includes('tajpura') || addrLow.includes('vanseti') || addrLow.includes('389350');
+        const isPadra = addrLow.includes('padra') || addrLow.includes('luna') || addrLow.includes('391440');
+
+        if (isPadamla) {
+            const pMatch = candidates.find((c) => (c.contact_name || '').toLowerCase().includes('padam'));
+            if (pMatch?.contact_id) return String(pMatch.contact_id);
+        }
+        if (isHalol) {
+            const hMatch = candidates.find((c) => (c.contact_name || '').toLowerCase().includes('halol'));
+            if (hMatch?.contact_id) return String(hMatch.contact_id);
+        }
+        if (isPadra) {
+            const dMatch = candidates.find((c) => (c.contact_name || '').toLowerCase().includes('padra'));
+            if (dMatch?.contact_id) return String(dMatch.contact_id);
+        }
+
+        return candidates[0]?.contact_id ? String(candidates[0].contact_id) : null;
+    } catch {
+        return null;
     }
 }

@@ -11,7 +11,7 @@ import {
     getRequestOrigin,
     ORDER_COA_SELECT_QUERY,
 } from '@/utils/generateCoaPdf';
-import { resolveZohoAddress } from '@/utils/zohoAddressHelper';
+import { resolveZohoAddress, findActiveZohoCustomerFallback } from '@/utils/zohoAddressHelper';
 import {
     getZohoAccessToken,
     saveZohoSyncSnapshot,
@@ -220,7 +220,7 @@ export async function POST(req: NextRequest) {
             }
 
             // Custom fields
-            const customFields = [];
+            const customFields: Array<{ customfield_id: string; value: string | number }> = [];
             const poNoFieldId = isPackaging ? '687997000000081881' : '874645000000060055';
             const poDateFieldId = isPackaging ? '687997000000081885' : '874645000000060057';
             const boxesFieldId = isPackaging ? '687997000000093035' : '874645000000066053';
@@ -231,29 +231,50 @@ export async function POST(req: NextRequest) {
 
             const todayZoho = formatDateForZoho('');
 
-            // Create Invoice in Zoho Books
-            const createRes = await fetch(`https://www.zohoapis.com/books/v3/invoices?organization_id=${zohoOrgId}&ignore_auto_number_generation=true`, {
-                method: 'POST',
-                headers: {
-                    'Authorization': `Zoho-oauthtoken ${accessToken}`,
-                    'Content-Type': 'application/json'
-                },
-                body: JSON.stringify({
-                    customer_id: customerId,
-                    ...(shippingAddressId ? { shipping_address_id: shippingAddressId } : {}),
-                    ...(billingAddressId ? { billing_address_id: billingAddressId } : {}),
-                    place_of_supply: contactPlaceOfSupply,
-                    invoice_number: finalInvoiceNumber,
-                    date: todayZoho,
-                    line_items: lineItems,
-                    custom_fields: customFields,
-                    reference_number: '',
-                    notes: 'This is a computer generated invoice, does not require signature.',
-                    terms: 'Due on Receipt',
-                })
-            });
+            const postInvoiceToZoho = async (
+                targetCustomerId: string,
+                targetShippingId?: string,
+                targetBillingId?: string
+            ) => {
+                const res = await fetch(`https://www.zohoapis.com/books/v3/invoices?organization_id=${zohoOrgId}&ignore_auto_number_generation=true`, {
+                    method: 'POST',
+                    headers: {
+                        'Authorization': `Zoho-oauthtoken ${accessToken}`,
+                        'Content-Type': 'application/json'
+                    },
+                    body: JSON.stringify({
+                        customer_id: targetCustomerId,
+                        ...(targetShippingId ? { shipping_address_id: targetShippingId } : {}),
+                        ...(targetBillingId ? { billing_address_id: targetBillingId } : {}),
+                        place_of_supply: contactPlaceOfSupply,
+                        invoice_number: finalInvoiceNumber,
+                        date: todayZoho,
+                        line_items: lineItems,
+                        custom_fields: customFields,
+                        reference_number: '',
+                        notes: 'This is a computer generated invoice, does not require signature.',
+                        terms: 'Due on Receipt',
+                    })
+                });
+                const json = await res.json();
+                return { res, json };
+            };
 
-            const createData = await createRes.json();
+            // Create Invoice in Zoho Books (with automatic active-customer retry if Zoho archived the mapped ID)
+            let { res: createRes, json: createData } = await postInvoiceToZoho(customerId, shippingAddressId, billingAddressId);
+            if ((!createRes.ok || createData.code !== 0) && /inactive/i.test(createData.message || '')) {
+                const fallbackCustomerId = await findActiveZohoCustomerFallback(
+                    zohoOrgId,
+                    accessToken,
+                    customerName,
+                    deliveryAddress
+                );
+                if (fallbackCustomerId && fallbackCustomerId !== customerId) {
+                    const retry = await postInvoiceToZoho(fallbackCustomerId);
+                    createRes = retry.res;
+                    createData = retry.json;
+                }
+            }
             if (!createRes.ok || createData.code !== 0) {
                 throw new Error(createData.message || 'Zoho Books returned an error while creating invoice.');
             }
