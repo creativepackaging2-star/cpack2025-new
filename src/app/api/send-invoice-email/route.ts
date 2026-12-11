@@ -307,18 +307,18 @@ export async function POST(req: NextRequest) {
                                   if (!p) {
                                       return `
             <tr style="border-bottom: 1px solid #e2e8f0;">
-                <td style="padding: 10px 12px; font-weight: 700; color: #4f46e5; font-size: 12px; white-space: nowrap;">${escapeHtml(inv.invoiceNo)}<br><span style="color: #64748b; font-weight: 500; font-size: 11px;">${escapeHtml(inv.invoiceDate)}</span></td>
+                <td nowrap style="padding: 10px 12px; font-weight: 700; color: #4f46e5; font-size: 12px; white-space: nowrap;">${escapeHtml(inv.invoiceNo)}<br><span style="color: #64748b; font-weight: 500; font-size: 11px;">${escapeHtml(inv.invoiceDate)}</span></td>
                 <td style="padding: 10px 12px; color: #64748b; font-size: 12px; font-style: italic;">Zoho line items (see attached PDF)</td>
-                <td style="padding: 10px 12px; text-align: right; font-weight: 700; color: #1e293b; font-size: 13px;">—</td>
+                <td nowrap style="padding: 10px 12px; text-align: right; font-weight: 700; color: #1e293b; font-size: 13px; white-space: nowrap;">—</td>
                 <td style="padding: 10px 12px; color: #64748b; font-size: 12px;">-</td>
             </tr>`;
                                   }
                                   const qty = Number(p.quantity || p.qty_delivered || 0);
                                   return `
             <tr style="border-bottom: 1px solid #e2e8f0;">
-                <td style="padding: 10px 12px; font-weight: 700; color: #4f46e5; font-size: 12px; white-space: nowrap;">${escapeHtml(inv.invoiceNo)}<br><span style="color: #64748b; font-weight: 500; font-size: 11px;">${escapeHtml(inv.invoiceDate)}</span></td>
+                <td nowrap style="padding: 10px 12px; font-weight: 700; color: #4f46e5; font-size: 12px; white-space: nowrap;">${escapeHtml(inv.invoiceNo)}<br><span style="color: #64748b; font-weight: 500; font-size: 11px;">${escapeHtml(inv.invoiceDate)}</span></td>
                 <td style="padding: 10px 12px; font-weight: 600; color: #0f172a; font-size: 13px;">${escapeHtml(p.name || p.product_name || '')}</td>
-                <td style="padding: 10px 12px; text-align: right; font-weight: 700; color: #1e293b; font-size: 13px; white-space: nowrap;">${qty.toLocaleString()} pcs</td>
+                <td nowrap style="padding: 10px 12px; text-align: right; font-weight: 700; color: #1e293b; font-size: 13px; white-space: nowrap;">${qty.toLocaleString()}&nbsp;pcs</td>
                 <td style="padding: 10px 12px; color: #64748b; font-size: 12px;">${escapeHtml(p.packing || p.packing_detail || '-')}</td>
             </tr>`;
                               });
@@ -406,15 +406,15 @@ export async function POST(req: NextRequest) {
                 const tableBlockHtml = isMulti
                     ? `
       <h3 style="font-size: 14px; font-weight: 700; color: #0f172a; margin: 20px 0 8px 0; text-transform: uppercase;">
-        Dispatched Invoices &amp; Products Summary
+        Dispatched Products Summary &amp; Invoices
       </h3>
       <div class="table-container">
         <table>
           <thead>
             <tr>
-              <th>Invoice No.</th>
+              <th style="white-space: nowrap;">Invoice No.</th>
               <th>Product Name</th>
-              <th style="text-align: right;">Quantity</th>
+              <th style="text-align: right; white-space: nowrap;">Quantity</th>
               <th>Packing Detail</th>
             </tr>
           </thead>
