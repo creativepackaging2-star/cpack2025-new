@@ -52,6 +52,38 @@ function getEffectiveStatus(log: EmailLogRecord): EmailLogStatus {
     return log.status;
 }
 
+function formatRecipientName(raw: string): string {
+    const cleaned = String(raw || '').trim();
+    if (!cleaned) return '';
+    const displayMatch = cleaned.match(/^([^<]+)<[^>]+>$/);
+    if (displayMatch && displayMatch[1]?.trim()) {
+        return displayMatch[1].trim();
+    }
+    const localPart = cleaned.split('@')[0] || cleaned;
+    return localPart
+        .split(/[._-]+/)
+        .filter(Boolean)
+        .map((part) => part.charAt(0).toUpperCase() + part.slice(1).toLowerCase())
+        .join(' ');
+}
+
+function formatAttachmentChip(log: EmailLogRecord): string {
+    let name = String(log.attachmentName || '').trim();
+    if (!name) return '';
+    // Avoid repeating invoice numbers inside legacy multi-PDF labels like "2 PDFs (S-2627-1072, S-2627-1071)"
+    if (log.emailType === 'invoice' && log.referenceId && /^\d+\s+PDFs\s*\(/i.test(name)) {
+        name = name.replace(/\s*\([^)]*\)\s*$/, '').trim();
+    }
+    return log.fileSizeLabel ? `${name} (${log.fileSizeLabel})` : name;
+}
+
+function getLogInvoiceRef(log: EmailLogRecord): string {
+    if (log.emailType !== 'invoice') return '';
+    if (log.referenceId) return log.referenceId;
+    const matches = `${log.itemTitle || ''} ${log.subject || ''}`.match(/[A-Z]-\d{4}-\d+/g);
+    return matches ? Array.from(new Set(matches)).join(', ') : '';
+}
+
 function typeBadge(emailType: EmailLogType) {
     if (emailType === 'artwork') {
         return {
@@ -140,11 +172,14 @@ export default function EmailLogsPage() {
 
             const haystack = [
                 log.itemTitle,
+                ...(log.productNames || []),
+                log.referenceId || '',
                 log.subject,
                 log.attachmentName || '',
                 log.senderEmail || '',
                 log.errorMessage || '',
                 ...(log.recipients || []),
+                ...(log.recipients || []).map(formatRecipientName),
             ]
                 .join(' ')
                 .toLowerCase();
@@ -289,12 +324,12 @@ export default function EmailLogsPage() {
                         <table className="w-full text-left border-collapse">
                             <thead>
                                 <tr className="bg-[#F8FAFC] border-b border-[#E2E8F0] text-[11px] font-extrabold uppercase tracking-wider text-[#475569]">
-                                    <th className="py-3.5 px-4 whitespace-nowrap">Date &amp; Time</th>
-                                    <th className="py-3.5 px-3 whitespace-nowrap">Type</th>
-                                    <th className="py-3.5 px-4">Item / Subject / File</th>
-                                    <th className="py-3.5 px-4">Sent To (Recipients)</th>
-                                    <th className="py-3.5 px-4 whitespace-nowrap">Status</th>
-                                    <th className="py-3.5 px-4 whitespace-nowrap">Sent From</th>
+                                    <th className="py-2.5 px-3.5 whitespace-nowrap">Date &amp; Time</th>
+                                    <th className="py-2.5 px-3 whitespace-nowrap">Type</th>
+                                    <th className="py-2.5 px-3.5">Product / Details</th>
+                                    <th className="py-2.5 px-3.5">Sent To</th>
+                                    <th className="py-2.5 px-3.5 whitespace-nowrap">Status</th>
+                                    <th className="py-2.5 px-3.5 whitespace-nowrap">Sent From</th>
                                 </tr>
                             </thead>
                             <tbody className="divide-y divide-[#E2E8F0] text-xs">
@@ -304,106 +339,126 @@ export default function EmailLogsPage() {
                                     const completedDt = log.sentAt ? formatISTDate(log.sentAt) : null;
                                     const badge = typeBadge(log.emailType);
                                     const isTimedOutSending = log.status === 'sending' && effStatus === 'failed';
+                                    const productHeadline =
+                                        log.productNames && log.productNames.length > 0
+                                            ? log.productNames.join(', ')
+                                            : log.itemTitle;
+                                    const invoiceRef = getLogInvoiceRef(log);
+                                    const attachmentLabel = formatAttachmentChip(log);
+                                    const visibleRecipients = log.recipients.slice(0, 4);
+                                    const extraRecipientCount = Math.max(0, log.recipients.length - 4);
 
                                     return (
-                                        <tr key={log.id} className="hover:bg-[#F8FAFC]/80 transition-colors align-top">
-                                            {/* Date & Time */}
-                                            <td className="py-3.5 px-4 whitespace-nowrap tabular-nums">
-                                                <div className="font-bold text-[#11253E]">{queuedDt.date}</div>
-                                                <div className="text-[11px] text-[#475569] mt-0.5 flex items-center gap-1">
+                                        <tr key={log.id} className="hover:bg-[#F8FAFC]/80 transition-colors align-middle">
+                                            {/* Date & Time (Max 2 lines) */}
+                                            <td
+                                                className="py-2.5 px-3.5 whitespace-nowrap tabular-nums"
+                                                title={
+                                                    completedDt && effStatus === 'sent'
+                                                        ? `Sent at ${queuedDt.time}, delivered ${completedDt.time}`
+                                                        : queuedDt.time
+                                                }
+                                            >
+                                                <div className="font-bold text-[#11253E] leading-tight">{queuedDt.date}</div>
+                                                <div className="text-[11px] text-[#475569] mt-0.5 flex items-center gap-1 leading-tight">
                                                     <Clock className="w-3 h-3 text-[#64748B]" />
-                                                    {queuedDt.time}
+                                                    <span>{queuedDt.time}</span>
                                                 </div>
-                                                {completedDt && effStatus === 'sent' && completedDt.time !== queuedDt.time && (
-                                                    <div className="text-[10px] text-emerald-700 font-semibold mt-0.5">
-                                                        Delivered {completedDt.time}
-                                                    </div>
-                                                )}
                                             </td>
 
                                             {/* Type */}
-                                            <td className="py-3.5 px-3 whitespace-nowrap">
+                                            <td className="py-2.5 px-3 whitespace-nowrap">
                                                 <span
-                                                    className={`inline-flex items-center px-2.5 py-1 rounded-lg border text-[11px] font-bold ${badge.cls}`}
+                                                    className={`inline-flex items-center px-2.5 py-0.5 rounded-lg border text-[11px] font-bold ${badge.cls}`}
                                                 >
                                                     {badge.label}
                                                 </span>
                                             </td>
 
-                                            {/* Item / Subject / Attachment */}
-                                            <td className="py-3.5 px-4 max-w-xs">
-                                                <div className="font-bold text-[#11253E] break-words">
-                                                    {log.itemTitle}
+                                            {/* Product / Reference / Attachment (Strictly 2 lines max) */}
+                                            <td className="py-2.5 px-3.5 max-w-sm" title={log.subject || productHeadline}>
+                                                <div className="font-bold text-[#11253E] truncate leading-tight">
+                                                    {productHeadline}
                                                 </div>
-                                                <div className="text-[11px] text-[#475569] mt-0.5 break-words">
-                                                    {log.subject}
-                                                </div>
-                                                {log.attachmentName && (
-                                                    <div className="mt-1.5 flex flex-wrap items-center gap-1.5">
-                                                        <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-[#F1F5F9] border border-[#E2E8F0] text-[10px] font-semibold text-[#334155]">
-                                                            <Paperclip className="w-3 h-3 text-[#64748B]" />
-                                                            {log.attachmentName}
-                                                            {log.fileSizeLabel ? ` (${log.fileSizeLabel})` : ''}
+                                                <div className="mt-1 flex items-center gap-1.5 min-w-0 leading-tight">
+                                                    {invoiceRef && (
+                                                        <span className="inline-flex items-center px-1.5 py-0.5 rounded bg-indigo-50 border border-indigo-200 text-[10px] font-bold text-indigo-700 truncate max-w-[170px]" title={invoiceRef}>
+                                                            {invoiceRef}
                                                         </span>
-                                                        {log.deliveryMethod === 'download-link' && log.downloadUrl && (
-                                                            <a
-                                                                href={log.downloadUrl}
-                                                                target="_blank"
-                                                                rel="noopener noreferrer"
-                                                                className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-blue-50 border border-blue-200 text-[10px] font-bold text-blue-700 hover:bg-blue-100"
+                                                    )}
+                                                    {attachmentLabel && (
+                                                        <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-[#F1F5F9] border border-[#E2E8F0] text-[10px] font-semibold text-[#334155] truncate max-w-[210px]" title={attachmentLabel}>
+                                                            <Paperclip className="w-2.5 h-2.5 text-[#64748B] shrink-0" />
+                                                            <span className="truncate">{attachmentLabel}</span>
+                                                        </span>
+                                                    )}
+                                                    {log.deliveryMethod === 'download-link' && log.downloadUrl && (
+                                                        <a
+                                                            href={log.downloadUrl}
+                                                            target="_blank"
+                                                            rel="noopener noreferrer"
+                                                            className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded bg-blue-50 border border-blue-200 text-[10px] font-bold text-blue-700 hover:bg-blue-100 shrink-0"
+                                                        >
+                                                            <Download className="w-2.5 h-2.5" />
+                                                            Link
+                                                        </a>
+                                                    )}
+                                                </div>
+                                            </td>
+
+                                            {/* Recipients — Names only, max 2 lines */}
+                                            <td
+                                                className="py-2.5 px-3.5 max-w-[270px]"
+                                                title={log.recipients.join(', ')}
+                                            >
+                                                {log.recipients.length > 0 ? (
+                                                    <div className="flex flex-wrap items-center gap-1 max-h-[44px] overflow-hidden">
+                                                        {visibleRecipients.map((email, i) => (
+                                                            <span
+                                                                key={`${log.id}-${email}-${i}`}
+                                                                title={email}
+                                                                className="inline-flex items-center px-2 py-0.5 rounded-md bg-[#F8FAFC] border border-[#E2E8F0] text-[11px] font-semibold text-[#1E293B] whitespace-nowrap"
                                                             >
-                                                                <Download className="w-2.5 h-2.5" />
-                                                                Link
-                                                            </a>
+                                                                {formatRecipientName(email)}
+                                                            </span>
+                                                        ))}
+                                                        {extraRecipientCount > 0 && (
+                                                            <span
+                                                                title={log.recipients.slice(4).join(', ')}
+                                                                className="inline-flex items-center px-1.5 py-0.5 rounded-md bg-slate-100 border border-slate-200 text-[10px] font-bold text-[#475569] whitespace-nowrap"
+                                                            >
+                                                                +{extraRecipientCount}
+                                                            </span>
                                                         )}
                                                     </div>
+                                                ) : (
+                                                    <span className="text-[11px] text-[#64748B]">-</span>
                                                 )}
                                             </td>
 
-                                            {/* Recipients */}
-                                            <td className="py-3.5 px-4 max-w-sm">
-                                                <div className="flex flex-wrap gap-1.5">
-                                                    {log.recipients.length > 0 ? (
-                                                        log.recipients.map((email, i) => (
-                                                            <span
-                                                                key={`${log.id}-${email}-${i}`}
-                                                                className="inline-flex items-center px-2 py-0.5 rounded-md bg-[#F8FAFC] border border-[#E2E8F0] text-[11px] font-semibold text-[#1E293B] break-all"
-                                                            >
-                                                                {email}
-                                                            </span>
-                                                        ))
-                                                    ) : (
-                                                        <span className="text-[11px] text-[#64748B]">-</span>
-                                                    )}
-                                                </div>
-                                                <div className="text-[10px] text-[#64748B] font-semibold mt-1 tabular-nums">
-                                                    {log.recipients.length} recipient{log.recipients.length === 1 ? '' : 's'}
-                                                </div>
-                                            </td>
-
                                             {/* Status */}
-                                            <td className="py-3.5 px-4 min-w-[140px]">
+                                            <td className="py-2.5 px-3.5 whitespace-nowrap">
                                                 {effStatus === 'sent' && (
-                                                    <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-emerald-50 border border-emerald-200 text-emerald-800 text-[11px] font-extrabold">
-                                                        <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600" />
+                                                    <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-emerald-50 border border-emerald-200 text-emerald-800 text-[11px] font-extrabold">
+                                                        <CheckCircle2 className="w-3 h-3 text-emerald-600" />
                                                         Sent
                                                     </span>
                                                 )}
                                                 {effStatus === 'sending' && (
-                                                    <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-indigo-50 border border-indigo-200 text-indigo-800 text-[11px] font-extrabold">
-                                                        <Loader2 className="w-3.5 h-3.5 text-indigo-600 animate-spin" />
+                                                    <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-indigo-50 border border-indigo-200 text-indigo-800 text-[11px] font-extrabold">
+                                                        <Loader2 className="w-3 h-3 text-indigo-600 animate-spin" />
                                                         Sending...
                                                     </span>
                                                 )}
                                                 {effStatus === 'failed' && (
-                                                    <div className="space-y-1">
-                                                        <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-rose-50 border border-rose-200 text-rose-800 text-[11px] font-extrabold">
-                                                            <XCircle className="w-3.5 h-3.5 text-rose-600" />
+                                                    <div className="max-w-[180px]" title={log.errorMessage || 'Background send timed out'}>
+                                                        <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-rose-50 border border-rose-200 text-rose-800 text-[11px] font-extrabold">
+                                                            <XCircle className="w-3 h-3 text-rose-600" />
                                                             {isTimedOutSending ? 'Timed Out' : 'Failed'}
                                                         </span>
-                                                        {(log.errorMessage || isTimedOutSending) && (
-                                                            <p className="text-[11px] text-rose-700 font-medium leading-snug max-w-[260px] break-words">
-                                                                {log.errorMessage || 'Background send did not report completion within 3 minutes.'}
+                                                        {log.errorMessage && (
+                                                            <p className="text-[10px] text-rose-700 font-medium truncate mt-0.5">
+                                                                {log.errorMessage}
                                                             </p>
                                                         )}
                                                     </div>
@@ -411,15 +466,10 @@ export default function EmailLogsPage() {
                                             </td>
 
                                             {/* From */}
-                                            <td className="py-3.5 px-4 whitespace-nowrap">
+                                            <td className="py-2.5 px-3.5 whitespace-nowrap">
                                                 <div className="text-[11px] font-semibold text-[#334155]">
                                                     {log.senderEmail || '-'}
                                                 </div>
-                                                {log.deliveryMethod === 'download-link' && (
-                                                    <div className="text-[10px] text-blue-700 font-bold mt-0.5">
-                                                        Sent via Download Link
-                                                    </div>
-                                                )}
                                             </td>
                                         </tr>
                                     );

@@ -15,6 +15,7 @@ export interface EmailLogRecord {
     emailType: EmailLogType;
     referenceId?: string;
     itemTitle: string;
+    productNames?: string[];
     subject: string;
     recipients: string[];
     senderEmail?: string;
@@ -46,6 +47,7 @@ function parseEmailLogRow(row: {
             emailType: parsed.emailType || 'artwork',
             referenceId: parsed.referenceId,
             itemTitle: parsed.itemTitle || 'Untitled Email',
+            productNames: Array.isArray(parsed.productNames) ? parsed.productNames : undefined,
             subject: parsed.subject || '',
             recipients: Array.isArray(parsed.recipients) ? parsed.recipients : [],
             senderEmail: parsed.senderEmail,

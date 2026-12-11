@@ -188,8 +188,18 @@ export async function POST(req: NextRequest) {
         const { transporter, gmailUser } = await createGmailTransporter();
 
         const attachmentSummaryLabel = isMulti
-            ? `${resolvedInvoices.length} PDFs (${allInvoiceNos.join(', ')})`
+            ? `${resolvedInvoices.length} PDFs`
             : `Dispatch_Documents_${primaryInvoice.invoiceNo}.pdf`;
+
+        const allProductNames = Array.from(
+            new Set(
+                resolvedInvoices.flatMap((inv) =>
+                    inv.products
+                        .map((p) => String(p.name || p.product_name || '').trim())
+                        .filter(Boolean)
+                )
+            )
+        );
 
         const defaultSubject = isMulti
             ? `Dispatch Documents & Tax Invoices (${
@@ -208,15 +218,12 @@ export async function POST(req: NextRequest) {
             logInput: {
                 emailType: 'invoice',
                 referenceId: allInvoiceNos.join(', ') || undefined,
-                itemTitle: isMulti
-                    ? `${resolvedInvoices.length} Invoices (${allInvoiceNos.slice(0, 3).join(', ')}${
-                          allInvoiceNos.length > 3 ? ` +${allInvoiceNos.length - 3}` : ''
-                      })`
-                    : primaryInvoice.invoiceNo
-                    ? `${primaryInvoice.invoiceNo}${
-                          primaryInvoice.customerName ? ` • ${primaryInvoice.customerName}` : ''
-                      }`
-                    : primaryInvoice.customerName || 'Sales Invoice',
+                itemTitle: allProductNames.length > 0
+                    ? allProductNames.join(', ')
+                    : isMulti
+                    ? `${resolvedInvoices.length} Invoices`
+                    : primaryInvoice.invoiceNo || primaryInvoice.customerName || 'Sales Invoice',
+                productNames: allProductNames.length > 0 ? allProductNames : undefined,
                 subject: finalSubject,
                 recipients: cleanRecipients,
                 senderEmail: gmailUser,
