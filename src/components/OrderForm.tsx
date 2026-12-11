@@ -608,7 +608,7 @@ export default function OrderForm({ initialData, productId: initialProductId }: 
 
     return (
         <>
-            <form onSubmit={handleSubmit} className="max-w-7xl mx-auto bg-white rounded-xl shadow-md border border-slate-200 overflow-hidden mb-20">
+            <form onSubmit={handleSubmit} autoComplete="off" className="max-w-7xl mx-auto bg-white rounded-xl shadow-md border border-slate-200 overflow-hidden mb-20">
                 {/* Header */}
                 <div className="bg-slate-900 px-6 py-4 flex justify-between items-center">
                     <h1 className="text-xl font-bold text-white uppercase tracking-tight">
@@ -629,7 +629,11 @@ export default function OrderForm({ initialData, productId: initialProductId }: 
                             <div className="relative">
                                 <label className="label">Search Product</label>
                                 <input
-                                    name="product_name"
+                                    type="text"
+                                    name="cpack_product_lookup"
+                                    autoComplete="off"
+                                    aria-autocomplete="list"
+                                    data-lpignore="true"
                                     className="input-field mb-0 bg-blue-100"
                                     style={{ color: '#1d4ed8', fontWeight: 'bold' }}
                                     value={productSearch || formData.product_name || ''}
